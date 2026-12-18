@@ -14,10 +14,10 @@
 
     <Window.Resources>
         <Storyboard x:Key="VisualizerStoryboard" RepeatBehavior="Forever">
-            <DoubleAnimation Storyboard.TargetName="VizBar1" Storyboard.TargetProperty="Height" From="4" To="13" Duration="0:0:0.35" AutoReverse="True"/>
-            <DoubleAnimation Storyboard.TargetName="VizBar2" Storyboard.TargetProperty="Height" From="12" To="5" Duration="0:0:0.28" AutoReverse="True"/>
-            <DoubleAnimation Storyboard.TargetName="VizBar3" Storyboard.TargetProperty="Height" From="6" To="14" Duration="0:0:0.42" AutoReverse="True"/>
-            <DoubleAnimation Storyboard.TargetName="VizBar4" Storyboard.TargetProperty="Height" From="12" To="4" Duration="0:0:0.31" AutoReverse="True"/>
+            <DoubleAnimation Storyboard.TargetName="VizBar1" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="0.32" To="1.0" Duration="0:0:0.35" AutoReverse="True"/>
+            <DoubleAnimation Storyboard.TargetName="VizBar2" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="0.92" To="0.36" Duration="0:0:0.28" AutoReverse="True"/>
+            <DoubleAnimation Storyboard.TargetName="VizBar3" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="0.45" To="1.0" Duration="0:0:0.42" AutoReverse="True"/>
+            <DoubleAnimation Storyboard.TargetName="VizBar4" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="0.9" To="0.3" Duration="0:0:0.31" AutoReverse="True"/>
         </Storyboard>
 
         <!-- Vector Icon Geometries -->
@@ -65,7 +65,8 @@
                 Height="30"
                 VerticalAlignment="Top"
                 Background="{StaticResource TopBarBackgroundBrush}"
-                BorderThickness="0"
+                BorderBrush="{StaticResource TopBarBottomBorderBrush}"
+                BorderThickness="0,0,0,1"
                 Padding="10,0,10,0"
                 MouseRightButtonUp="TopBarBorder_RightClick">
             <Grid>
@@ -176,11 +177,18 @@
                             ToolTip="CPU &amp; RAM Usage (Click: Open Task Manager)"
                             Click="ShortcutTaskManager_Click">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="CpuStatusDot"
+                                     Width="5"
+                                     Height="5"
+                                     Fill="{StaticResource SuccessBrush}"
+                                     Margin="0,0,4,0"
+                                     VerticalAlignment="Center"/>
                             <TextBlock x:Name="TopCpuText"
                                        Text="CPU 0%"
                                        FontFamily="{StaticResource AppFontFamily}"
                                        FontSize="10.5"
                                        FontWeight="SemiBold"
+                                       Typography.NumeralAlignment="Tabular"
                                        Foreground="#FFD4D4D8"
                                        VerticalAlignment="Center"/>
                             <TextBlock Text=" · "
@@ -188,11 +196,18 @@
                                        FontSize="10.5"
                                        Foreground="#66FFFFFF"
                                        VerticalAlignment="Center"/>
+                            <Ellipse x:Name="RamStatusDot"
+                                     Width="5"
+                                     Height="5"
+                                     Fill="{StaticResource SuccessBrush}"
+                                     Margin="0,0,4,0"
+                                     VerticalAlignment="Center"/>
                             <TextBlock x:Name="TopRamText"
                                        Text="RAM 0%"
                                        FontFamily="{StaticResource AppFontFamily}"
                                        FontSize="10.5"
                                        FontWeight="SemiBold"
+                                       Typography.NumeralAlignment="Tabular"
                                        Foreground="#FFD4D4D8"
                                        VerticalAlignment="Center"/>
                         </StackPanel>
@@ -338,6 +353,7 @@
                                        FontFamily="{StaticResource AppFontFamily}"
                                        FontSize="11"
                                        FontWeight="Medium"
+                                       Typography.NumeralAlignment="Tabular"
                                        Foreground="{StaticResource SecondaryTextBrush}"
                                        VerticalAlignment="Center"/>
                         </StackPanel>
@@ -393,6 +409,7 @@
                                        FontFamily="{StaticResource AppFontFamily}"
                                        FontSize="11"
                                        FontWeight="Medium"
+                                       Typography.NumeralAlignment="Tabular"
                                        Foreground="{StaticResource SecondaryTextBrush}"
                                        VerticalAlignment="Center"/>
                         </StackPanel>
@@ -412,6 +429,7 @@
                                    FontFamily="{StaticResource AppFontFamily}"
                                    FontSize="11.5"
                                    FontWeight="SemiBold"
+                                   Typography.NumeralAlignment="Tabular"
                                    Foreground="{StaticResource PrimaryTextBrush}"
                                    VerticalAlignment="Center"/>
                     </Button>
@@ -470,13 +488,24 @@
                                 Width="42"
                                 Height="3.5"
                                 CornerRadius="2"
-                                Background="#88FFFFFF"
+                                Background="#A6FFFFFF"
+                                Opacity="0.72"
+                                RenderTransformOrigin="0.5,0.5"
                                 HorizontalAlignment="Center"
-                                VerticalAlignment="Center"/>
+                                VerticalAlignment="Center">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="IslandHoverBarScale" ScaleX="1" ScaleY="1"/>
+                            </Border.RenderTransform>
+                        </Border>
                     </Grid>
 
                     <!-- State B: Active Media Pill View (True floating rounded Dynamic Island capsule, NO bottom gray line) -->
                     <Grid x:Name="MediaPillView" Visibility="Collapsed">
+                        <Border x:Name="MediaPillAmbientTint"
+                                CornerRadius="13"
+                                IsHitTestVisible="False"
+                                Opacity="0.22"
+                                Background="Transparent"/>
                         <Grid Margin="10,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
@@ -508,10 +537,18 @@
                                        VerticalAlignment="Center"/>
 
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Height="12" Margin="0,0,6,0">
-                                <Border x:Name="VizBar1" Width="2.2" Height="4" CornerRadius="1.1" Background="{StaticResource AccentBrush}" Margin="1,0" VerticalAlignment="Center"/>
-                                <Border x:Name="VizBar2" Width="2.2" Height="10" CornerRadius="1.1" Background="{StaticResource AccentBrush}" Margin="1,0" VerticalAlignment="Center"/>
-                                <Border x:Name="VizBar3" Width="2.2" Height="6" CornerRadius="1.1" Background="{StaticResource AccentBrush}" Margin="1,0" VerticalAlignment="Center"/>
-                                <Border x:Name="VizBar4" Width="2.2" Height="9" CornerRadius="1.1" Background="{StaticResource AccentBrush}" Margin="1,0" VerticalAlignment="Center"/>
+                                <Border x:Name="VizBar1" Width="2.2" Height="12" CornerRadius="1.1" Background="{StaticResource AccentBrush}" Margin="1,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                    <Border.RenderTransform><ScaleTransform ScaleY="0.35"/></Border.RenderTransform>
+                                </Border>
+                                <Border x:Name="VizBar2" Width="2.2" Height="12" CornerRadius="1.1" Background="{StaticResource AccentBrush}" Margin="1,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                    <Border.RenderTransform><ScaleTransform ScaleY="0.85"/></Border.RenderTransform>
+                                </Border>
+                                <Border x:Name="VizBar3" Width="2.2" Height="12" CornerRadius="1.1" Background="{StaticResource AccentBrush}" Margin="1,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                    <Border.RenderTransform><ScaleTransform ScaleY="0.5"/></Border.RenderTransform>
+                                </Border>
+                                <Border x:Name="VizBar4" Width="2.2" Height="12" CornerRadius="1.1" Background="{StaticResource AccentBrush}" Margin="1,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                    <Border.RenderTransform><ScaleTransform ScaleY="0.78"/></Border.RenderTransform>
+                                </Border>
                             </StackPanel>
 
                             <Button Grid.Column="3"
@@ -753,87 +790,95 @@
                             </Grid.ColumnDefinitions>
 
                             <!-- Column 0: Media Player Card -->
-                            <Border Grid.Column="0"
-                                    Background="#10FFFFFF"
-                                    BorderBrush="#1AFFFFFF"
+                            <Border x:Name="MediaCardBorder"
+                                    Grid.Column="0"
+                                    Background="#12FFFFFF"
+                                    BorderBrush="#22FFFFFF"
                                     BorderThickness="1"
                                     CornerRadius="14"
-                                    Padding="10,8">
-                                <Grid VerticalAlignment="Center">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
+                                    ClipToBounds="True">
+                                <Grid>
+                                    <Border x:Name="MediaCardAmbientTint"
+                                            CornerRadius="14"
+                                            IsHitTestVisible="False"
+                                            Opacity="0.26"
+                                            Background="Transparent"/>
+                                    <Grid VerticalAlignment="Center" Margin="10,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
 
-                                    <Grid Grid.Column="0" Width="60" Height="60">
-                                        <Border Width="60"
-                                                Height="60"
-                                                CornerRadius="12"
-                                                Background="#1BFFFFFF"
-                                                ClipToBounds="True">
-                                            <Grid>
-                                                <TextBlock Text="♫"
-                                                           FontSize="19"
-                                                           Foreground="{StaticResource SecondaryTextBrush}"
-                                                           HorizontalAlignment="Center"
-                                                           VerticalAlignment="Center"/>
-                                                <Image x:Name="ExpandedAlbumArt"
-                                                       Stretch="UniformToFill"
-                                                       RenderOptions.BitmapScalingMode="HighQuality">
-                                                    <Image.Clip>
-                                                        <RectangleGeometry RadiusX="12" RadiusY="12" Rect="0,0,60,60"/>
-                                                    </Image.Clip>
-                                                </Image>
-                                            </Grid>
-                                        </Border>
+                                        <Grid Grid.Column="0" Width="60" Height="60">
+                                            <Border Width="60"
+                                                    Height="60"
+                                                    CornerRadius="12"
+                                                    Background="#1BFFFFFF"
+                                                    ClipToBounds="True">
+                                                <Grid>
+                                                    <TextBlock Text="♫"
+                                                               FontSize="19"
+                                                               Foreground="{StaticResource SecondaryTextBrush}"
+                                                               HorizontalAlignment="Center"
+                                                               VerticalAlignment="Center"/>
+                                                    <Image x:Name="ExpandedAlbumArt"
+                                                           Stretch="UniformToFill"
+                                                           RenderOptions.BitmapScalingMode="HighQuality">
+                                                        <Image.Clip>
+                                                            <RectangleGeometry RadiusX="12" RadiusY="12" Rect="0,0,60,60"/>
+                                                        </Image.Clip>
+                                                    </Image>
+                                                </Grid>
+                                            </Border>
 
-                                        <Border Width="19"
-                                                Height="19"
-                                                CornerRadius="9.5"
-                                                Background="#FF1DB954"
-                                                BorderBrush="#FF000000"
-                                                BorderThickness="2"
-                                                HorizontalAlignment="Right"
-                                                VerticalAlignment="Bottom"
-                                                Margin="0,0,-3,-3">
-                                            <Path Data="{StaticResource IconMusicNote}"
-                                                  Fill="White"
-                                                  Width="8.5"
-                                                  Height="8.5"
-                                                  Stretch="Uniform"
-                                                  HorizontalAlignment="Center"
-                                                  VerticalAlignment="Center"/>
-                                        </Border>
-                                    </Grid>
+                                            <Border Width="19"
+                                                    Height="19"
+                                                    CornerRadius="9.5"
+                                                    Background="#FF1DB954"
+                                                    BorderBrush="#FF000000"
+                                                    BorderThickness="2"
+                                                    HorizontalAlignment="Right"
+                                                    VerticalAlignment="Bottom"
+                                                    Margin="0,0,-3,-3">
+                                                <Path Data="{StaticResource IconMusicNote}"
+                                                      Fill="White"
+                                                      Width="8.5"
+                                                      Height="8.5"
+                                                      Stretch="Uniform"
+                                                      HorizontalAlignment="Center"
+                                                      VerticalAlignment="Center"/>
+                                            </Border>
+                                        </Grid>
 
-                                    <StackPanel Grid.Column="1" Margin="10,0,2,0" VerticalAlignment="Center">
-                                        <TextBlock x:Name="ExpandedTrackTitle"
-                                                   Text="No Media Playing"
-                                                   FontFamily="{StaticResource AppFontFamily}"
-                                                   FontSize="12"
-                                                   FontWeight="Bold"
-                                                   Foreground="{StaticResource PrimaryTextBrush}"
-                                                   TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock x:Name="ExpandedTrackArtist"
-                                                   Text="Ready for SMTC"
-                                                   Margin="0,1,0,6"
-                                                   FontFamily="{StaticResource AppFontFamily}"
-                                                   FontSize="10.5"
-                                                   Foreground="{StaticResource SecondaryTextBrush}"
-                                                   TextTrimming="CharacterEllipsis"/>
+                                        <StackPanel Grid.Column="1" Margin="10,0,2,0" VerticalAlignment="Center">
+                                            <TextBlock x:Name="ExpandedTrackTitle"
+                                                       Text="No Media Playing"
+                                                       FontFamily="{StaticResource AppFontFamily}"
+                                                       FontSize="12"
+                                                       FontWeight="Bold"
+                                                       Foreground="{StaticResource PrimaryTextBrush}"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock x:Name="ExpandedTrackArtist"
+                                                       Text="Ready for SMTC"
+                                                       Margin="0,1,0,6"
+                                                       FontFamily="{StaticResource AppFontFamily}"
+                                                       FontSize="10.5"
+                                                       Foreground="{StaticResource SecondaryTextBrush}"
+                                                       TextTrimming="CharacterEllipsis"/>
 
-                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="-4,0,0,0">
-                                            <Button Style="{StaticResource ShellIconButtonStyle}" Width="24" Height="24" Padding="5" Click="PrevMedia_Click" ToolTip="Previous / Rewind">
-                                                <Path Data="{StaticResource IconPrev}" Fill="{StaticResource PrimaryTextBrush}" Stretch="Uniform"/>
-                                            </Button>
-                                            <Button Style="{StaticResource ShellIconButtonStyle}" Width="26" Height="24" Padding="5" Margin="2,0" Click="PlayPauseMedia_Click" ToolTip="Play / Pause">
-                                                <Path x:Name="PlayPauseIconPath" Data="{StaticResource IconPlay}" Fill="{StaticResource PrimaryTextBrush}" Stretch="Uniform"/>
-                                            </Button>
-                                            <Button Style="{StaticResource ShellIconButtonStyle}" Width="24" Height="24" Padding="5" Click="NextMedia_Click" ToolTip="Next / Forward">
-                                                <Path Data="{StaticResource IconNext}" Fill="{StaticResource PrimaryTextBrush}" Stretch="Uniform"/>
-                                            </Button>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="-3,0,0,0" VerticalAlignment="Center">
+                                                <Button Style="{StaticResource ShellIconButtonStyle}" Width="24" Height="24" Padding="5" Click="PrevMedia_Click" ToolTip="Previous / Rewind">
+                                                    <Path Data="{StaticResource IconPrev}" Fill="{StaticResource PrimaryTextBrush}" Stretch="Uniform"/>
+                                                </Button>
+                                                <Button Style="{StaticResource CircularShellButtonStyle}" Width="28" Height="28" Padding="7.5" Margin="3,0" Background="#28FFFFFF" Click="PlayPauseMedia_Click" ToolTip="Play / Pause">
+                                                    <Path x:Name="PlayPauseIconPath" Data="{StaticResource IconPlay}" Fill="{StaticResource PrimaryTextBrush}" Stretch="Uniform"/>
+                                                </Button>
+                                                <Button Style="{StaticResource ShellIconButtonStyle}" Width="24" Height="24" Padding="5" Click="NextMedia_Click" ToolTip="Next / Forward">
+                                                    <Path Data="{StaticResource IconNext}" Fill="{StaticResource PrimaryTextBrush}" Stretch="Uniform"/>
+                                                </Button>
+                                            </StackPanel>
                                         </StackPanel>
-                                    </StackPanel>
+                                    </Grid>
                                 </Grid>
                             </Border>
 

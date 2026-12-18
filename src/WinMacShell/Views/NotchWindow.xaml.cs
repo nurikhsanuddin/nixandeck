@@ -9,6 +9,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using ManagedShell.WindowsTasks;
 using ManagedShell.WindowsTray;
@@ -81,6 +82,21 @@ public partial class NotchWindow : Window
     private ulong _prevIdleTime;
     private ulong _prevKernelTime;
     private ulong _prevUserTime;
+    private BitmapImage? _lastAmbientThumbnail;
+
+    private static readonly SolidColorBrush BatteryChargingBrush = CreateFrozenBrush(Color.FromRgb(0x22, 0xC5, 0x5E));
+    private static readonly SolidColorBrush BatteryLowBrush = CreateFrozenBrush(Color.FromRgb(0xEF, 0x44, 0x44));
+    private static readonly SolidColorBrush SemanticWarnBrush = CreateFrozenBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
+    private static readonly SolidColorBrush CalendarDimmedDayBrush = CreateFrozenBrush(Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush QuickTileActiveBrush = CreateFrozenBrush(Color.FromArgb(0x36, 0x3B, 0x82, 0xF6));
+    private static readonly SolidColorBrush QuickTileIdleBrush = CreateFrozenBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
+
+    private static SolidColorBrush CreateFrozenBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
 
     public event EventHandler<Window>? SourceInitializedReady;
 
@@ -343,6 +359,9 @@ public partial class NotchWindow : Window
                 {
                     int cpuPercent = (int)Math.Clamp(Math.Round(((total - idleDelta) * 100.0) / total), 0, 100);
                     TopCpuText.Text = $"CPU {cpuPercent}%";
+                    CpuStatusDot.Fill = cpuPercent >= 85
+                        ? BatteryLowBrush
+                        : (cpuPercent >= 65 ? SemanticWarnBrush : BatteryChargingBrush);
                 }
             }
 
@@ -357,7 +376,11 @@ public partial class NotchWindow : Window
         };
         if (NativeMethods.GlobalMemoryStatusEx(ref memStatus))
         {
-            TopRamText.Text = $"RAM {memStatus.dwMemoryLoad}%";
+            uint ramLoad = memStatus.dwMemoryLoad;
+            TopRamText.Text = $"RAM {ramLoad}%";
+            RamStatusDot.Fill = ramLoad >= 85
+                ? BatteryLowBrush
+                : (ramLoad >= 70 ? SemanticWarnBrush : BatteryChargingBrush);
         }
     }
 
@@ -688,6 +711,11 @@ public partial class NotchWindow : Window
         int firstDow = ((int)monthStart.DayOfWeek + 6) % 7; // Monday = 0 .. Sunday = 6
         DateTime gridStart = monthStart.AddDays(-firstDow);
 
+        var dayStyle = (Style)FindResource("CalendarDayBorderStyle");
+        var todayStyle = (Style)FindResource("CalendarTodayBorderStyle");
+        var appFont = (FontFamily)FindResource("AppFontFamily");
+        var primaryBrush = (Brush)FindResource("PrimaryTextBrush");
+
         for (int i = 0; i < 42; i++)
         {
             DateTime cellDate = gridStart.AddDays(i);
@@ -696,29 +724,21 @@ public partial class NotchWindow : Window
 
             var cellBorder = new Border
             {
-                Width = 26,
-                Height = 24,
-                CornerRadius = new CornerRadius(12),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                Background = isToday
-                    ? (Brush)FindResource("AccentBrush")
-                    : Brushes.Transparent
+                Style = isToday ? todayStyle : dayStyle
             };
 
             var dayText = new TextBlock
             {
                 Text = cellDate.Day.ToString(CultureInfo.InvariantCulture),
-                FontFamily = (FontFamily)FindResource("AppFontFamily"),
+                FontFamily = appFont,
                 FontSize = 11.5,
                 FontWeight = isToday ? FontWeights.Bold : FontWeights.Medium,
+                Typography = { NumeralAlignment = FontNumeralAlignment.Tabular },
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 Foreground = isToday
                     ? Brushes.White
-                    : (isCurrentMonth
-                        ? (Brush)FindResource("PrimaryTextBrush")
-                        : new SolidColorBrush(Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF)))
+                    : (isCurrentMonth ? primaryBrush : CalendarDimmedDayBrush)
             };
 
             cellBorder.Child = dayText;
@@ -810,10 +830,126 @@ public partial class NotchWindow : Window
         ExpandedTrackArtist.Text = snapshot.Artist;
         PlayPauseIconPath.Data = (Geometry)FindResource(snapshot.IsPlaying ? "IconPause" : "IconPlay");
 
+        UpdateMediaAmbientTint(snapshot.Thumbnail);
+
         if (_islandState != DynamicIslandState.NotificationToast &&
             _islandState != DynamicIslandState.ExpandedHub)
         {
             TransitionDynamicIsland(GetDefaultIslandState());
+        }
+    }
+
+    private void UpdateMediaAmbientTint(BitmapImage? thumbnail)
+    {
+        if (ReferenceEquals(thumbnail, _lastAmbientThumbnail))
+        {
+            return;
+        }
+        _lastAmbientThumbnail = thumbnail;
+
+        if (thumbnail == null)
+        {
+            MediaPillAmbientTint.Background = Brushes.Transparent;
+            MediaCardAmbientTint.Background = Brushes.Transparent;
+            var fallback = (Brush)FindResource("AccentBrush");
+            VizBar1.Background = fallback;
+            VizBar2.Background = fallback;
+            VizBar3.Background = fallback;
+            VizBar4.Background = fallback;
+            return;
+        }
+
+        Color accent = ExtractVibrantAccentColor(thumbnail);
+        var pillGrad = new LinearGradientBrush(
+            Color.FromArgb(0xCC, accent.R, accent.G, accent.B),
+            Color.FromArgb(0x00, accent.R, accent.G, accent.B),
+            new Point(0, 0.5),
+            new Point(1, 0.5));
+        pillGrad.Freeze();
+        MediaPillAmbientTint.Background = pillGrad;
+
+        var cardGrad = new LinearGradientBrush(
+            Color.FromArgb(0xD0, accent.R, accent.G, accent.B),
+            Color.FromArgb(0x00, accent.R, accent.G, accent.B),
+            new Point(0, 0),
+            new Point(1, 1));
+        cardGrad.Freeze();
+        MediaCardAmbientTint.Background = cardGrad;
+
+        var vizBrush = CreateFrozenBrush(accent);
+        VizBar1.Background = vizBrush;
+        VizBar2.Background = vizBrush;
+        VizBar3.Background = vizBrush;
+        VizBar4.Background = vizBrush;
+    }
+
+    private static Color ExtractVibrantAccentColor(BitmapSource source)
+    {
+        try
+        {
+            if (source.PixelWidth <= 0 || source.PixelHeight <= 0)
+            {
+                return Color.FromRgb(0x3B, 0x82, 0xF6);
+            }
+
+            double scaleX = 16.0 / source.PixelWidth;
+            double scaleY = 16.0 / source.PixelHeight;
+            var scaled = new TransformedBitmap(source, new ScaleTransform(scaleX, scaleY));
+            var bgra = scaled.Format == PixelFormats.Bgra32
+                ? (BitmapSource)scaled
+                : new FormatConvertedBitmap(scaled, PixelFormats.Bgra32, null, 0);
+
+            int w = Math.Max(1, bgra.PixelWidth);
+            int h = Math.Max(1, bgra.PixelHeight);
+            int stride = w * 4;
+            byte[] pixels = new byte[stride * h];
+            bgra.CopyPixels(pixels, stride, 0);
+
+            double sumR = 0, sumG = 0, sumB = 0, sumWeight = 0;
+            for (int i = 0; i + 3 < pixels.Length; i += 4)
+            {
+                byte b = pixels[i];
+                byte g = pixels[i + 1];
+                byte r = pixels[i + 2];
+                byte a = pixels[i + 3];
+                if (a < 64) continue;
+
+                int max = Math.Max(r, Math.Max(g, b));
+                int min = Math.Min(r, Math.Min(g, b));
+                int chroma = max - min;
+                if (max < 28) continue;
+
+                double weight = 1.0 + (chroma / 255.0) * 4.0;
+                sumR += r * weight;
+                sumG += g * weight;
+                sumB += b * weight;
+                sumWeight += weight;
+            }
+
+            if (sumWeight <= 0.01)
+            {
+                return Color.FromRgb(0x3B, 0x82, 0xF6);
+            }
+
+            byte outR = (byte)Math.Clamp(sumR / sumWeight, 48, 245);
+            byte outG = (byte)Math.Clamp(sumG / sumWeight, 48, 245);
+            byte outB = (byte)Math.Clamp(sumB / sumWeight, 48, 245);
+
+            // Ensure dark album covers still lift to a readable glow
+            int peak = Math.Max(outR, Math.Max(outG, outB));
+            if (peak < 130)
+            {
+                double lift = 130.0 / Math.Max(1, peak);
+                outR = (byte)Math.Clamp(outR * lift, 0, 245);
+                outG = (byte)Math.Clamp(outG * lift, 0, 245);
+                outB = (byte)Math.Clamp(outB * lift, 0, 245);
+            }
+
+            return Color.FromRgb(outR, outG, outB);
+        }
+        catch
+        {
+            return Color.FromRgb(0x3B, 0x82, 0xF6);
         }
     }
 
@@ -856,13 +992,13 @@ public partial class NotchWindow : Window
 
             if (status.IsCharging)
             {
-                TopBatteryFillBar.Background = new SolidColorBrush(Color.FromRgb(0x22, 0xC5, 0x5E));
+                TopBatteryFillBar.Background = BatteryChargingBrush;
                 TopBatteryBoltIcon.Visibility = Visibility.Visible;
                 TopBatteryButton.ToolTip = $"Battery: {status.BatteryPercent}% (Charging — Click: Power Settings)";
             }
             else if (status.BatteryPercent <= 20)
             {
-                TopBatteryFillBar.Background = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
+                TopBatteryFillBar.Background = BatteryLowBrush;
                 TopBatteryBoltIcon.Visibility = Visibility.Collapsed;
                 TopBatteryButton.ToolTip = $"Battery: {status.BatteryPercent}% (Low — Click: Power Settings)";
             }
@@ -876,7 +1012,7 @@ public partial class NotchWindow : Window
         else
         {
             TopBatteryFillBar.Width = 11.4;
-            TopBatteryFillBar.Background = new SolidColorBrush(Color.FromRgb(0x22, 0xC5, 0x5E));
+            TopBatteryFillBar.Background = BatteryChargingBrush;
             TopBatteryBoltIcon.Visibility = Visibility.Visible;
             TopBatteryText.Text = "AC";
             TopBatteryButton.ToolTip = "AC Power (Click: Power Settings)";
@@ -913,9 +1049,7 @@ public partial class NotchWindow : Window
         bool btOn = status.IsBluetoothEnabled;
         QuickBluetoothText.Text = btOn ? "BT On" : "Bluetooth";
         QuickBluetoothIcon.Stroke = (Brush)FindResource(btOn ? "AccentBrush" : "PrimaryTextBrush");
-        QuickBluetoothButton.Background = new SolidColorBrush(btOn
-            ? Color.FromArgb(0x36, 0x3B, 0x82, 0xF6)
-            : Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
+        QuickBluetoothButton.Background = btOn ? QuickTileActiveBrush : QuickTileIdleBrush;
     }
 
     private void OnNotificationReceived(NotificationItem item)
@@ -978,9 +1112,7 @@ public partial class NotchWindow : Window
         bool dnd = _notificationService.IsDoNotDisturb;
         QuickDndText.Text = dnd ? "DND On" : "DND";
         QuickDndIcon.Fill = (Brush)FindResource(dnd ? "AccentBrush" : "PrimaryTextBrush");
-        QuickDndButton.Background = new SolidColorBrush(dnd
-            ? Color.FromArgb(0x36, 0x3B, 0x82, 0xF6)
-            : Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
+        QuickDndButton.Background = dnd ? QuickTileActiveBrush : QuickTileIdleBrush;
     }
 
     private void TopBarBorder_RightClick(object sender, MouseButtonEventArgs e)
@@ -1397,6 +1529,13 @@ public partial class NotchWindow : Window
     private void DynamicIsland_MouseEnter(object sender, MouseEventArgs e)
     {
         _hubHoverCloseTimer.Stop();
+        if (_islandState == DynamicIslandState.Idle)
+        {
+            var ease = new QuadraticEase { EasingMode = EasingMode.EaseOut };
+            IslandHoverBarScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.24, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
+            IslandHoverBar.BeginAnimation(OpacityProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
+        }
+
         if (_islandState == DynamicIslandState.NotificationToast)
         {
             _toastAutoCollapseTimer.Stop();
@@ -1412,6 +1551,13 @@ public partial class NotchWindow : Window
     private void DynamicIsland_MouseLeave(object sender, MouseEventArgs e)
     {
         _hubHoverOpenTimer.Stop();
+        if (_islandState == DynamicIslandState.Idle)
+        {
+            var ease = new QuadraticEase { EasingMode = EasingMode.EaseOut };
+            IslandHoverBarScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
+            IslandHoverBar.BeginAnimation(OpacityProperty, new DoubleAnimation(0.72, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
+        }
+
         if (_islandState == DynamicIslandState.NotificationToast)
         {
             _toastAutoCollapseTimer.Start();
@@ -1520,22 +1666,29 @@ public partial class NotchWindow : Window
         // 4. Fallback scan of running processes with a main window handle
         if (!string.IsNullOrWhiteSpace(appName) && appName.Length >= 3)
         {
-            foreach (Process proc in Process.GetProcesses())
+            Process[] procs = Process.GetProcesses();
+            try
             {
-                try
+                foreach (Process proc in procs)
                 {
-                    if (proc.MainWindowHandle == IntPtr.Zero) continue;
-                    if (proc.ProcessName.Contains(appName, StringComparison.OrdinalIgnoreCase) ||
-                        appName.Contains(proc.ProcessName, StringComparison.OrdinalIgnoreCase) ||
-                        (!string.IsNullOrWhiteSpace(proc.MainWindowTitle) &&
-                         proc.MainWindowTitle.Contains(appName, StringComparison.OrdinalIgnoreCase)))
+                    try
                     {
-                        BringWindowToFront(proc.MainWindowHandle);
-                        return;
+                        if (proc.MainWindowHandle == IntPtr.Zero) continue;
+                        if (proc.ProcessName.Contains(appName, StringComparison.OrdinalIgnoreCase) ||
+                            appName.Contains(proc.ProcessName, StringComparison.OrdinalIgnoreCase) ||
+                            (!string.IsNullOrWhiteSpace(proc.MainWindowTitle) &&
+                             proc.MainWindowTitle.Contains(appName, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            BringWindowToFront(proc.MainWindowHandle);
+                            return;
+                        }
                     }
+                    catch { }
                 }
-                catch { }
-                finally
+            }
+            finally
+            {
+                foreach (Process proc in procs)
                 {
                     proc.Dispose();
                 }

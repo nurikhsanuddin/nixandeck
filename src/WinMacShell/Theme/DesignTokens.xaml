@@ -4,38 +4,57 @@
     <!-- Typography -->
     <FontFamily x:Key="AppFontFamily">Segoe UI Variable Display, Segoe UI, Segoe UI Emoji, Segoe UI Symbol</FontFamily>
 
-    <!-- Core Palette -->
-    <Color x:Key="TopBarBackgroundColor">#CC14141A</Color>
+    <!-- Core Palette (Apple Liquid Glass Dark) -->
+    <Color x:Key="TopBarBackgroundColor">#D013131A</Color>
     <Color x:Key="NotchBackgroundColor">#FF000000</Color>
-    <Color x:Key="NotchBorderColor">#26FFFFFF</Color>
-    <Color x:Key="DockBackgroundColor">#B8141418</Color>
-    <Color x:Key="DockBorderColor">#33FFFFFF</Color>
+    <Color x:Key="NotchBorderColor">#2CFFFFFF</Color>
+    <Color x:Key="DockBackgroundColor">#BE14141A</Color>
+    <Color x:Key="DockBorderColor">#3AFFFFFF</Color>
     <Color x:Key="CardSurfaceColor">#FF151519</Color>
-    <Color x:Key="CardBorderColor">#22FFFFFF</Color>
-    <Color x:Key="HoverSurfaceColor">#22FFFFFF</Color>
-    <Color x:Key="PressedSurfaceColor">#33FFFFFF</Color>
+    <Color x:Key="CardBorderColor">#24FFFFFF</Color>
+    <Color x:Key="HoverSurfaceColor">#24FFFFFF</Color>
+    <Color x:Key="PressedSurfaceColor">#36FFFFFF</Color>
     <Color x:Key="PrimaryTextColor">#FFF4F4F5</Color>
     <Color x:Key="SecondaryTextColor">#FFA1A1AA</Color>
     <Color x:Key="AccentColor">#FF3B82F6</Color>
     <Color x:Key="SuccessColor">#FF22C55E</Color>
     <Color x:Key="WarningColor">#FFF59E0B</Color>
+    <Color x:Key="DangerColor">#FFEF4444</Color>
 
-    <!-- Clean Translucent Glass Brushes (No heavy multi-stop gradients) -->
-    <SolidColorBrush x:Key="TopBarBackgroundBrush" Color="{StaticResource TopBarBackgroundColor}"/>
+    <!-- GPU-Composited Liquid Glass Brushes -->
+    <LinearGradientBrush x:Key="TopBarBackgroundBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#D616161F" Offset="0"/>
+        <GradientStop Color="#C4101016" Offset="1"/>
+    </LinearGradientBrush>
+    <SolidColorBrush x:Key="TopBarBottomBorderBrush" Color="#22FFFFFF"/>
+
     <SolidColorBrush x:Key="NotchBackgroundBrush" Color="{StaticResource NotchBackgroundColor}"/>
     <SolidColorBrush x:Key="NotchBorderBrush" Color="{StaticResource NotchBorderColor}"/>
-    <SolidColorBrush x:Key="DockBackgroundBrush" Color="{StaticResource DockBackgroundColor}"/>
-    <SolidColorBrush x:Key="DockBorderBrush" Color="{StaticResource DockBorderColor}"/>
+
+    <LinearGradientBrush x:Key="DockBackgroundBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#C6191923" Offset="0"/>
+        <GradientStop Color="#B2101016" Offset="1"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="DockBorderBrush" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#52FFFFFF" Offset="0"/>
+        <GradientStop Color="#28FFFFFF" Offset="0.45"/>
+        <GradientStop Color="#1CFFFFFF" Offset="1"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="DockInnerHighlightBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#2AFFFFFF" Offset="0"/>
+        <GradientStop Color="#06FFFFFF" Offset="0.35"/>
+        <GradientStop Color="#00FFFFFF" Offset="1"/>
+    </LinearGradientBrush>
 
     <!-- Light Glassmorph Surface & Edge for Flyout Popups -->
     <LinearGradientBrush x:Key="PopupGlassBackgroundBrush" StartPoint="0,0" EndPoint="0,1">
-        <GradientStop Color="#C61A1A22" Offset="0"/>
-        <GradientStop Color="#B6111117" Offset="1"/>
+        <GradientStop Color="#CE1B1B24" Offset="0"/>
+        <GradientStop Color="#BC111117" Offset="1"/>
     </LinearGradientBrush>
     <LinearGradientBrush x:Key="PopupGlassBorderBrush" StartPoint="0,0" EndPoint="1,1">
-        <GradientStop Color="#48FFFFFF" Offset="0"/>
-        <GradientStop Color="#24FFFFFF" Offset="0.5"/>
-        <GradientStop Color="#16FFFFFF" Offset="1"/>
+        <GradientStop Color="#54FFFFFF" Offset="0"/>
+        <GradientStop Color="#28FFFFFF" Offset="0.5"/>
+        <GradientStop Color="#18FFFFFF" Offset="1"/>
     </LinearGradientBrush>
 
     <SolidColorBrush x:Key="CardSurfaceBrush" Color="{StaticResource CardSurfaceColor}"/>
@@ -47,6 +66,7 @@
     <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}"/>
     <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}"/>
     <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}"/>
+    <SolidColorBrush x:Key="DangerBrush" Color="{StaticResource DangerColor}"/>
     <SolidColorBrush x:Key="SeparatorBrush" Color="#33FFFFFF"/>
 
     <!-- Shadows -->
