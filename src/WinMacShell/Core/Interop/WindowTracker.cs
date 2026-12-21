@@ -11,16 +11,37 @@ public sealed class WindowTracker : IDisposable
     private GCHandle _delegateHandle;
     private readonly List<IntPtr> _hooks = new();
     private readonly HashSet<IntPtr> _ignoredHandles = new();
+    private readonly Dictionary<string, bool> _overlapByDisplay = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, bool> _fullscreenByDisplay = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IntPtr> _fullscreenHwndByDisplay = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
     private bool _lastOverlapState;
     private bool _lastFullscreenState;
+    private string _activeDisplayDeviceName = string.Empty;
     private IntPtr _lastForegroundHwnd;
+
+    public string ActiveDisplayDeviceName => _activeDisplayDeviceName;
 
     public event EventHandler<bool>? DockOverlapChanged;
     public event EventHandler<bool>? FullscreenChanged;
+    public event EventHandler<string>? ActiveDisplayChanged;
+    public event EventHandler<(string DeviceName, bool IsFullscreen)>? DisplayFullscreenChanged;
+    public event EventHandler<(string DeviceName, bool IsOverlap)>? DisplayOverlapChanged;
     public event EventHandler<IntPtr>? ForegroundChanged;
     public event EventHandler<IntPtr>? WindowLocationEnforceRequested;
     public event EventHandler? SystemNotificationWindowShown;
+
+    public bool IsDisplayFullscreen(string? deviceName)
+    {
+        if (string.IsNullOrWhiteSpace(deviceName)) return false;
+        return _fullscreenByDisplay.TryGetValue(deviceName, out bool fs) && fs;
+    }
+
+    public bool IsDisplayOverlapped(string? deviceName)
+    {
+        if (string.IsNullOrWhiteSpace(deviceName)) return false;
+        return _overlapByDisplay.TryGetValue(deviceName, out bool ov) && ov;
+    }
 
     public WindowTracker()
     {
@@ -45,6 +66,7 @@ public sealed class WindowTracker : IDisposable
         uint flags = NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS;
 
         AddHook(NativeMethods.EVENT_SYSTEM_FOREGROUND, NativeMethods.EVENT_SYSTEM_FOREGROUND, flags);
+        AddHook(NativeMethods.EVENT_SYSTEM_MOVESIZEEND, NativeMethods.EVENT_SYSTEM_MOVESIZEEND, flags);
         AddHook(NativeMethods.EVENT_SYSTEM_MINIMIZESTART, NativeMethods.EVENT_SYSTEM_MINIMIZEEND, flags);
         AddHook(NativeMethods.EVENT_OBJECT_CREATE, NativeMethods.EVENT_OBJECT_CREATE, flags);
         AddHook(NativeMethods.EVENT_OBJECT_SHOW, NativeMethods.EVENT_OBJECT_SHOW, flags);
@@ -99,6 +121,16 @@ public sealed class WindowTracker : IDisposable
             return;
         }
 
+        if (eventType == NativeMethods.EVENT_SYSTEM_MOVESIZEEND)
+        {
+            if (idObject == NativeMethods.OBJID_WINDOW && hwnd != IntPtr.Zero && !_ignoredHandles.Contains(hwnd))
+            {
+                WindowLocationEnforceRequested?.Invoke(this, hwnd);
+                EvaluateForegroundState();
+            }
+            return;
+        }
+
         if (eventType == NativeMethods.EVENT_OBJECT_LOCATIONCHANGE)
         {
             if (idObject != NativeMethods.OBJID_WINDOW || hwnd == IntPtr.Zero)
@@ -141,24 +173,153 @@ public sealed class WindowTracker : IDisposable
             ForegroundChanged?.Invoke(this, fg);
         }
 
-        var (isOverlap, isFullscreen) = EvaluateWindowMetrics(fg);
+        string? fgDevice = null;
+        bool fgIsOverlap = false;
+        bool fgIsFullscreen = false;
 
-        if (isOverlap != _lastOverlapState)
+        if (fg != IntPtr.Zero && !_ignoredHandles.Contains(fg) &&
+            NativeMethods.IsWindowVisible(fg) && !NativeMethods.IsIconic(fg) &&
+            !IsShellOrOverlayWindow(fg))
         {
-            _lastOverlapState = isOverlap;
-            DockOverlapChanged?.Invoke(this, isOverlap);
+            DisplayMonitorInfo? fgMonitor = DwmHelper.GetMonitorFromWindow(fg);
+            if (fgMonitor != null)
+            {
+                fgDevice = fgMonitor.DeviceName;
+                if (!string.Equals(_activeDisplayDeviceName, fgDevice, StringComparison.OrdinalIgnoreCase))
+                {
+                    _activeDisplayDeviceName = fgDevice;
+                    ActiveDisplayChanged?.Invoke(this, fgDevice);
+                }
+
+                (fgIsOverlap, fgIsFullscreen) = EvaluateWindowMetricsOnMonitor(fg, fgMonitor);
+                UpdateDisplayOverlap(fgDevice, fgIsOverlap);
+                UpdateDisplayFullscreen(fgDevice, fgIsFullscreen, fgIsFullscreen ? fg : IntPtr.Zero);
+            }
+        }
+        else if (string.IsNullOrEmpty(_activeDisplayDeviceName))
+        {
+            DisplayMonitorInfo? primary = DwmHelper.GetPrimaryMonitor();
+            if (primary != null)
+            {
+                _activeDisplayDeviceName = primary.DeviceName;
+            }
         }
 
-        if (isFullscreen != _lastFullscreenState)
+        // Re-check any other display that previously held a fullscreen window so macOS-style
+        // independent Spaces work even after clicking onto another monitor.
+        foreach (string device in _fullscreenHwndByDisplay.Keys.ToList())
         {
-            _lastFullscreenState = isFullscreen;
-            FullscreenChanged?.Invoke(this, isFullscreen);
+            if (fgDevice != null && string.Equals(device, fgDevice, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            IntPtr trackedHwnd = _fullscreenHwndByDisplay[device];
+            DisplayMonitorInfo? mon = DwmHelper.GetMonitorByDeviceName(device);
+            bool stillFs = false;
+            if (trackedHwnd != IntPtr.Zero && mon != null &&
+                NativeMethods.IsWindowVisible(trackedHwnd) && !NativeMethods.IsIconic(trackedHwnd) &&
+                NativeMethods.GetWindowRect(trackedHwnd, out NativeMethods.RECT trackedRect))
+            {
+                var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>(), rcMonitor = mon.Bounds, rcWork = mon.WorkArea };
+                stillFs = IsTrueBorderlessFullscreen(trackedHwnd, trackedRect, mi);
+            }
+
+            if (!stillFs)
+            {
+                UpdateDisplayFullscreen(device, false, IntPtr.Zero);
+            }
         }
 
-        if (!isFullscreen && fg != IntPtr.Zero && !_ignoredHandles.Contains(fg))
+        // Keep primary legacy events accurate for any listener still consuming them
+        string primaryKey = DwmHelper.GetPrimaryMonitor()?.DeviceName ?? string.Empty;
+        bool primaryOverlap = IsDisplayOverlapped(primaryKey);
+        bool primaryFullscreen = IsDisplayFullscreen(primaryKey);
+
+        if (primaryOverlap != _lastOverlapState)
+        {
+            _lastOverlapState = primaryOverlap;
+            DockOverlapChanged?.Invoke(this, primaryOverlap);
+        }
+
+        if (primaryFullscreen != _lastFullscreenState)
+        {
+            _lastFullscreenState = primaryFullscreen;
+            FullscreenChanged?.Invoke(this, primaryFullscreen);
+        }
+
+        if (!fgIsFullscreen && fg != IntPtr.Zero && !_ignoredHandles.Contains(fg))
         {
             WindowLocationEnforceRequested?.Invoke(this, fg);
         }
+    }
+
+    private void UpdateDisplayFullscreen(string deviceName, bool isFullscreen, IntPtr hwnd)
+    {
+        bool prev = _fullscreenByDisplay.TryGetValue(deviceName, out bool existing) && existing;
+        _fullscreenByDisplay[deviceName] = isFullscreen;
+        if (isFullscreen && hwnd != IntPtr.Zero)
+        {
+            _fullscreenHwndByDisplay[deviceName] = hwnd;
+        }
+        else if (!isFullscreen)
+        {
+            _fullscreenHwndByDisplay.Remove(deviceName);
+        }
+
+        if (prev != isFullscreen)
+        {
+            DisplayFullscreenChanged?.Invoke(this, (deviceName, isFullscreen));
+        }
+    }
+
+    private void UpdateDisplayOverlap(string deviceName, bool isOverlap)
+    {
+        bool prev = _overlapByDisplay.TryGetValue(deviceName, out bool existing) && existing;
+        _overlapByDisplay[deviceName] = isOverlap;
+        if (prev != isOverlap)
+        {
+            DisplayOverlapChanged?.Invoke(this, (deviceName, isOverlap));
+        }
+    }
+
+    internal (bool DockOverlap, bool Fullscreen) EvaluateWindowMetricsOnMonitor(IntPtr hwnd, DisplayMonitorInfo monitor)
+    {
+        if (hwnd == IntPtr.Zero || _ignoredHandles.Contains(hwnd)) return (false, false);
+        if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd)) return (false, false);
+        if (IsShellOrOverlayWindow(hwnd)) return (false, false);
+
+        if (!NativeMethods.GetWindowRect(hwnd, out NativeMethods.RECT winRect))
+        {
+            return (false, false);
+        }
+
+        var mi = new NativeMethods.MONITORINFO
+        {
+            cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>(),
+            rcMonitor = monitor.Bounds,
+            rcWork = monitor.WorkArea
+        };
+
+        if (IsTrueBorderlessFullscreen(hwnd, winRect, mi))
+        {
+            return (true, true);
+        }
+
+        if (NativeMethods.IsZoomed(hwnd))
+        {
+            return (true, false);
+        }
+
+        double scaleY = monitor.DpiScaleY > 0 ? monitor.DpiScaleY : 1.0;
+        int dockTopThreshold = mi.rcMonitor.Bottom - (int)Math.Ceiling(78.0 * scaleY);
+        int centerMinX = mi.rcMonitor.Left + (mi.rcMonitor.Width / 4);
+        int centerMaxX = mi.rcMonitor.Left + ((mi.rcMonitor.Width * 3) / 4);
+
+        bool overlapsHorizontally = winRect.Right > centerMinX && winRect.Left < centerMaxX;
+        bool overlapsVertically = winRect.Bottom >= dockTopThreshold && winRect.Top < mi.rcMonitor.Bottom;
+
+        return (overlapsHorizontally && overlapsVertically, false);
     }
 
     internal static bool IsTrueBorderlessFullscreen(IntPtr hwnd, NativeMethods.RECT winRect, NativeMethods.MONITORINFO mi)
@@ -227,51 +388,12 @@ public sealed class WindowTracker : IDisposable
                procName.Equals("devenv", StringComparison.OrdinalIgnoreCase);
     }
 
+    // EvaluateWindowMetrics retained as internal helper using per-monitor logic
     private (bool DockOverlap, bool Fullscreen) EvaluateWindowMetrics(IntPtr hwnd)
     {
-        if (hwnd == IntPtr.Zero || _ignoredHandles.Contains(hwnd)) return (false, false);
-        if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd)) return (false, false);
-        if (IsShellOrOverlayWindow(hwnd)) return (false, false);
-
-        if (!NativeMethods.GetWindowRect(hwnd, out NativeMethods.RECT winRect))
-        {
-            return (false, false);
-        }
-
-        IntPtr monitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
-        var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
-        if (!NativeMethods.GetMonitorInfo(monitor, ref mi))
-        {
-            return (false, false);
-        }
-
-        if (mi.rcMonitor.Left != 0 || mi.rcMonitor.Top != 0)
-        {
-            return (false, false);
-        }
-
-        // True fullscreen (YouTube F11/fullscreen, media players, games) covers the entire monitor borderlessly
-        if (IsTrueBorderlessFullscreen(hwnd, winRect, mi))
-        {
-            return (true, true);
-        }
-
-        if (NativeMethods.IsZoomed(hwnd))
-        {
-            return (true, false);
-        }
-
-        double scaleY = DwmHelper.GetPrimaryMonitorDpiScale(out _, out double primaryScaleY)
-            ? primaryScaleY
-            : 1.0;
-        int dockTopThreshold = mi.rcMonitor.Bottom - (int)Math.Ceiling(78.0 * scaleY);
-        int centerMinX = mi.rcMonitor.Left + (mi.rcMonitor.Width / 4);
-        int centerMaxX = mi.rcMonitor.Left + ((mi.rcMonitor.Width * 3) / 4);
-
-        bool overlapsHorizontally = winRect.Right > centerMinX && winRect.Left < centerMaxX;
-        bool overlapsVertically = winRect.Bottom >= dockTopThreshold && winRect.Top < mi.rcMonitor.Bottom;
-
-        return (overlapsHorizontally && overlapsVertically, false);
+        DisplayMonitorInfo? monitor = DwmHelper.GetMonitorFromWindow(hwnd);
+        if (monitor == null) return (false, false);
+        return EvaluateWindowMetricsOnMonitor(hwnd, monitor);
     }
 
     internal static bool IsShellOrOverlayWindow(IntPtr hwnd)

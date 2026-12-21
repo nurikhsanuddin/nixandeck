@@ -86,9 +86,9 @@
                                                 Width="36"
                                                 Height="36"
                                                 CornerRadius="9.5"
-                                                Background="#14FFFFFF"
-                                                BorderBrush="#24FFFFFF"
-                                                BorderThickness="0.85"
+                                                Background="#1EFFFFFF"
+                                                BorderBrush="#38FFFFFF"
+                                                BorderThickness="0.9"
                                                 RenderTransformOrigin="0.5,1.0">
                                             <Border.RenderTransform>
                                                 <ScaleTransform ScaleX="{Binding Scale}" ScaleY="{Binding Scale}"/>

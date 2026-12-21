@@ -5,6 +5,15 @@ using System.Windows.Media;
 
 namespace WinMacShell.Core.Interop;
 
+internal sealed record DisplayMonitorInfo(
+    IntPtr Handle,
+    string DeviceName,
+    bool IsPrimary,
+    NativeMethods.RECT Bounds,
+    NativeMethods.RECT WorkArea,
+    double DpiScaleX,
+    double DpiScaleY);
+
 internal static class DwmHelper
 {
     public static void ConfigureShellOverlayWindow(Window window, bool enableAcrylic, bool noActivate = false)
@@ -145,5 +154,148 @@ internal static class DwmHelper
             width = SystemParameters.PrimaryScreenWidth;
             height = SystemParameters.PrimaryScreenHeight;
         }
+    }
+
+    public static bool GetMonitorDpiScale(IntPtr monitor, out double scaleX, out double scaleY)
+    {
+        try
+        {
+            if (monitor != IntPtr.Zero &&
+                NativeMethods.GetDpiForMonitor(monitor, NativeMethods.MDT_EFFECTIVE_DPI, out uint dpiX, out uint dpiY) == 0 &&
+                dpiX > 0 && dpiY > 0)
+            {
+                scaleX = dpiX / 96.0;
+                scaleY = dpiY / 96.0;
+                return true;
+            }
+        }
+        catch { }
+
+        scaleX = 1.0;
+        scaleY = 1.0;
+        return false;
+    }
+
+    public static DisplayMonitorInfo? CreateMonitorInfo(IntPtr hMonitor)
+    {
+        if (hMonitor == IntPtr.Zero) return null;
+
+        var info = new NativeMethods.MONITORINFOEX
+        {
+            cbSize = Marshal.SizeOf<NativeMethods.MONITORINFOEX>()
+        };
+        if (!NativeMethods.GetMonitorInfo(hMonitor, ref info))
+        {
+            return null;
+        }
+
+        GetMonitorDpiScale(hMonitor, out double scaleX, out double scaleY);
+        string deviceName = string.IsNullOrWhiteSpace(info.szDevice)
+            ? $"{info.rcMonitor.Left},{info.rcMonitor.Top},{info.rcMonitor.Right},{info.rcMonitor.Bottom}"
+            : info.szDevice;
+
+        return new DisplayMonitorInfo(
+            hMonitor,
+            deviceName,
+            (info.dwFlags & NativeMethods.MONITORINFOF_PRIMARY) != 0,
+            info.rcMonitor,
+            info.rcWork,
+            scaleX,
+            scaleY);
+    }
+
+    public static List<DisplayMonitorInfo> GetAllMonitors()
+    {
+        var monitors = new List<DisplayMonitorInfo>();
+        NativeMethods.EnumDisplayMonitors(
+            IntPtr.Zero,
+            IntPtr.Zero,
+            (IntPtr hMonitor, IntPtr _, ref NativeMethods.RECT _, IntPtr _) =>
+            {
+                DisplayMonitorInfo? info = CreateMonitorInfo(hMonitor);
+                if (info != null)
+                {
+                    monitors.Add(info);
+                }
+                return true;
+            },
+            IntPtr.Zero);
+
+        if (monitors.Count == 0)
+        {
+            IntPtr primary = NativeMethods.MonitorFromPoint(
+                new NativeMethods.POINT { X = 0, Y = 0 },
+                NativeMethods.MONITOR_DEFAULTTOPRIMARY);
+            DisplayMonitorInfo? info = CreateMonitorInfo(primary);
+            if (info != null)
+            {
+                monitors.Add(info);
+            }
+        }
+
+        return monitors
+            .OrderByDescending(m => m.IsPrimary)
+            .ThenBy(m => m.Bounds.Left)
+            .ThenBy(m => m.Bounds.Top)
+            .ToList();
+    }
+
+    public static DisplayMonitorInfo? GetPrimaryMonitor()
+    {
+        IntPtr primary = NativeMethods.MonitorFromPoint(
+            new NativeMethods.POINT { X = 0, Y = 0 },
+            NativeMethods.MONITOR_DEFAULTTOPRIMARY);
+        return CreateMonitorInfo(primary) ?? GetAllMonitors().FirstOrDefault();
+    }
+
+    public static DisplayMonitorInfo? GetMonitorByDeviceName(string? deviceName)
+    {
+        if (string.IsNullOrWhiteSpace(deviceName))
+        {
+            return GetPrimaryMonitor();
+        }
+
+        return GetAllMonitors().FirstOrDefault(m =>
+            string.Equals(m.DeviceName, deviceName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static DisplayMonitorInfo? GetMonitorFromPoint(NativeMethods.POINT pt)
+    {
+        IntPtr monitor = NativeMethods.MonitorFromPoint(pt, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        return CreateMonitorInfo(monitor);
+    }
+
+    public static DisplayMonitorInfo? GetMonitorFromWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return null;
+        IntPtr monitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        return CreateMonitorInfo(monitor);
+    }
+
+    public static void PositionWindowOnMonitorPixels(
+        Window window,
+        int leftPx,
+        int topPx,
+        int widthPx,
+        int heightPx,
+        bool ensureTopmost = true)
+    {
+        IntPtr hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        uint flags = NativeMethods.SWP_NOACTIVATE;
+        if (!ensureTopmost)
+        {
+            flags |= NativeMethods.SWP_NOZORDER;
+        }
+
+        NativeMethods.SetWindowPos(
+            hwnd,
+            ensureTopmost ? NativeMethods.HWND_TOPMOST : IntPtr.Zero,
+            leftPx,
+            topPx,
+            widthPx,
+            heightPx,
+            flags);
     }
 }

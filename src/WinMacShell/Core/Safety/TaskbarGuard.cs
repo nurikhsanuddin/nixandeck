@@ -20,11 +20,111 @@ public sealed class TaskbarGuard : IDisposable
     private bool _appBarRegistered;
     private bool _isApplyingWorkArea;
     private uint _appBarCallbackMsg;
+    private readonly HashSet<IntPtr> _secondaryAppBars = new();
+    private bool _reserveAllDisplays = true;
     private int? _originalAppBarState;
     private NativeMethods.RECT? _originalWorkArea;
     private double _dpiScaleY = 1.0;
 
     public bool IsSystemTaskbarHidden => _isHidden;
+
+    public void SetReserveAllDisplays(bool reserveAll)
+    {
+        _reserveAllDisplays = reserveAll;
+        if (_isHidden)
+        {
+            EnforceTopBarOnAllOpenWindows();
+        }
+    }
+
+    internal void RegisterOrUpdateSecondaryAppBar(IntPtr hwnd, DisplayMonitorInfo monitor)
+    {
+        if (hwnd == IntPtr.Zero || !_isHidden) return;
+
+        try
+        {
+            EnsureAppBarCallbackMessage();
+
+            if (!_secondaryAppBars.Contains(hwnd))
+            {
+                var reg = new NativeMethods.APPBARDATA
+                {
+                    cbSize = Marshal.SizeOf<NativeMethods.APPBARDATA>(),
+                    hWnd = hwnd,
+                    uCallbackMessage = _appBarCallbackMsg
+                };
+                if (NativeMethods.SHAppBarMessage(NativeMethods.ABM_NEW, ref reg) != UIntPtr.Zero)
+                {
+                    _secondaryAppBars.Add(hwnd);
+                }
+            }
+
+            if (_secondaryAppBars.Contains(hwnd))
+            {
+                int reservedPx = GetReservedTopPxForScale(monitor.DpiScaleY);
+                var abd = new NativeMethods.APPBARDATA
+                {
+                    cbSize = Marshal.SizeOf<NativeMethods.APPBARDATA>(),
+                    hWnd = hwnd,
+                    uEdge = NativeMethods.ABE_TOP,
+                    rc = new NativeMethods.RECT
+                    {
+                        Left = monitor.Bounds.Left,
+                        Top = monitor.Bounds.Top,
+                        Right = monitor.Bounds.Right,
+                        Bottom = monitor.Bounds.Top + reservedPx
+                    }
+                };
+                NativeMethods.SHAppBarMessage(NativeMethods.ABM_QUERYPOS, ref abd);
+                abd.rc.Left = monitor.Bounds.Left;
+                abd.rc.Right = monitor.Bounds.Right;
+                abd.rc.Top = monitor.Bounds.Top;
+                abd.rc.Bottom = monitor.Bounds.Top + reservedPx;
+                NativeMethods.SHAppBarMessage(NativeMethods.ABM_SETPOS, ref abd);
+            }
+        }
+        catch { }
+
+        EnforceTopBarOnAllOpenWindows();
+    }
+
+    private void EnsureAppBarCallbackMessage()
+    {
+        if (_appBarCallbackMsg == 0)
+        {
+            _appBarCallbackMsg = NativeMethods.RegisterWindowMessage("WinMacShell_TopAppBar");
+        }
+    }
+
+    private static int GetReservedTopPxForScale(double scaleY)
+    {
+        double safeScale = scaleY > 0 ? scaleY : 1.0;
+        return Math.Max(1, (int)Math.Ceiling(TopBarHeightDip * safeScale));
+    }
+
+    public void UnregisterSecondaryAppBar(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !_secondaryAppBars.Remove(hwnd)) return;
+
+        try
+        {
+            var abd = new NativeMethods.APPBARDATA
+            {
+                cbSize = Marshal.SizeOf<NativeMethods.APPBARDATA>(),
+                hWnd = hwnd
+            };
+            NativeMethods.SHAppBarMessage(NativeMethods.ABM_REMOVE, ref abd);
+        }
+        catch { }
+    }
+
+    private void UnregisterAllSecondaryAppBars()
+    {
+        foreach (IntPtr hwnd in _secondaryAppBars.ToList())
+        {
+            UnregisterSecondaryAppBar(hwnd);
+        }
+    }
 
     public event EventHandler<bool>? TaskbarVisibilityChanged;
     public event EventHandler<bool>? AppBarFullscreenNotification;
@@ -150,10 +250,7 @@ public sealed class TaskbarGuard : IDisposable
     {
         if (_appBarRegistered || _hotkeyHwnd == IntPtr.Zero) return;
 
-        if (_appBarCallbackMsg == 0)
-        {
-            _appBarCallbackMsg = NativeMethods.RegisterWindowMessage("WinMacShell_TopAppBar");
-        }
+        EnsureAppBarCallbackMessage();
 
         var abd = new NativeMethods.APPBARDATA
         {
@@ -184,7 +281,7 @@ public sealed class TaskbarGuard : IDisposable
             ? primaryScaleY
             : _dpiScaleY;
         _dpiScaleY = scaleY;
-        return Math.Max(1, (int)Math.Floor(TopBarHeightDip * scaleY) - 1);
+        return GetReservedTopPxForScale(scaleY);
     }
 
     private void ApplyTopMenuBarWorkArea()
@@ -287,7 +384,10 @@ public sealed class TaskbarGuard : IDisposable
         var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
         if (!NativeMethods.GetMonitorInfo(monitor, ref mi)) return;
 
-        if (mi.rcMonitor.Left != 0 || mi.rcMonitor.Top != 0) return;
+        if (mi.rcMonitor.Left != 0 || mi.rcMonitor.Top != 0)
+        {
+            if (!_reserveAllDisplays) return;
+        }
 
         if (WindowTracker.IsTrueBorderlessFullscreen(hwnd, winRect, mi)) return;
 
@@ -305,7 +405,9 @@ public sealed class TaskbarGuard : IDisposable
         int rightBorder = Math.Max(0, winRect.Right - frameRect.Right);
         int bottomBorder = Math.Max(0, winRect.Bottom - frameRect.Bottom);
 
-        int reservedTopPx = GetReservedTopPx();
+        int reservedTopPx = DwmHelper.GetMonitorDpiScale(monitor, out _, out double monScaleY)
+            ? GetReservedTopPxForScale(monScaleY)
+            : GetReservedTopPx();
         int minTop = mi.rcMonitor.Top + reservedTopPx;
 
         if (NativeMethods.IsZoomed(hwnd))
@@ -349,6 +451,7 @@ public sealed class TaskbarGuard : IDisposable
     {
         try
         {
+            UnregisterAllSecondaryAppBars();
             UnregisterTopAppBar();
 
             NativeMethods.RECT? targetWorkArea = null;

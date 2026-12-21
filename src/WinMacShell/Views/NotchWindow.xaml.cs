@@ -18,6 +18,7 @@ using WinMacShell.Core.Interop;
 using WinMacShell.Core.Safety;
 using WinMacShell.Core.Services;
 using WinMacShell.Models;
+using WinMacShell.Persistence;
 
 namespace WinMacShell.Views;
 
@@ -31,12 +32,37 @@ public partial class NotchWindow : Window
         ExpandedHub
     }
 
+    private readonly ConfigManager _configManager;
     private readonly MediaService _mediaService;
     private readonly SystemStatusService _systemStatusService;
     private readonly ShellService _shellService;
     private readonly NotificationService _notificationService;
     private readonly WindowTracker _windowTracker;
     private readonly TaskbarGuard _taskbarGuard;
+    private readonly bool _isPrimary;
+    private string _targetDeviceName;
+    private readonly Dictionary<string, NotchWindow> _secondaryBars = new(StringComparer.OrdinalIgnoreCase);
+    private bool _isActiveDisplay = true;
+    private bool _isIslandHost = true;
+    private bool _isPositioning;
+    private bool _dpiRepositionQueued;
+    private readonly GpuUsageMonitor? _gpuUsageMonitor;
+    private int _isSamplingGpu;
+    private SettingsWindow? _settingsWindow;
+    private string _lastCpuText = "CPU 0%";
+    private Brush _lastCpuBrush = BatteryChargingBrush;
+    private string _lastRamText = "RAM 0%";
+    private Brush _lastRamBrush = BatteryChargingBrush;
+    private string _lastGpuText = "GPU 0%";
+    private Brush _lastGpuBrush = BatteryChargingBrush;
+
+    private readonly EventHandler<MediaSnapshot> _mediaChangedHandler;
+    private readonly EventHandler<SystemStatusSnapshot> _systemStatusChangedHandler;
+    private readonly EventHandler<NotificationItem> _notificationReceivedHandler;
+    private readonly EventHandler _historyChangedHandler;
+    private readonly EventHandler<(string DeviceName, bool IsFullscreen)> _displayFullscreenChangedHandler;
+    private readonly EventHandler<string> _activeDisplayChangedHandler;
+    private readonly EventHandler<IntPtr> _foregroundChangedHandler;
 
     private readonly DispatcherTimer _clockAlignmentTimer;
     private readonly DispatcherTimer _toastAutoCollapseTimer;
@@ -101,19 +127,31 @@ public partial class NotchWindow : Window
     public event EventHandler<Window>? SourceInitializedReady;
 
     public NotchWindow(
+        ConfigManager configManager,
         MediaService mediaService,
         SystemStatusService systemStatusService,
         ShellService shellService,
         NotificationService notificationService,
         WindowTracker windowTracker,
-        TaskbarGuard taskbarGuard)
+        TaskbarGuard taskbarGuard,
+        bool isPrimary = true,
+        string? targetDeviceName = null)
     {
+        _configManager = configManager;
         _mediaService = mediaService;
         _systemStatusService = systemStatusService;
         _shellService = shellService;
         _notificationService = notificationService;
         _windowTracker = windowTracker;
         _taskbarGuard = taskbarGuard;
+        _isPrimary = isPrimary;
+        _targetDeviceName = targetDeviceName ?? (DwmHelper.GetPrimaryMonitor()?.DeviceName ?? string.Empty);
+        _isActiveDisplay = isPrimary;
+        _isIslandHost = isPrimary;
+        if (_isPrimary)
+        {
+            _gpuUsageMonitor = new GpuUsageMonitor();
+        }
 
         InitializeComponent();
 
@@ -210,12 +248,29 @@ public partial class NotchWindow : Window
             }
         };
 
-        _mediaService.MediaStateChanged += (_, snapshot) => Dispatcher.BeginInvoke(() => ApplyMediaSnapshot(snapshot));
-        _systemStatusService.StatusChanged += (_, status) => Dispatcher.BeginInvoke(() => ApplySystemStatus(status));
-        _notificationService.NotificationReceived += (_, item) => Dispatcher.BeginInvoke(() => OnNotificationReceived(item));
-        _notificationService.HistoryChanged += (_, _) => Dispatcher.BeginInvoke(RefreshNotificationDrawer);
-        _windowTracker.FullscreenChanged += (_, fs) => Dispatcher.BeginInvoke(() => OnFullscreenChanged(fs));
-        _windowTracker.ForegroundChanged += (_, hwnd) => Dispatcher.BeginInvoke(() =>
+        _mediaChangedHandler = (_, snapshot) => Dispatcher.BeginInvoke(() => ApplyMediaSnapshot(snapshot));
+        _systemStatusChangedHandler = (_, status) => Dispatcher.BeginInvoke(() => ApplySystemStatus(status));
+        _notificationReceivedHandler = (_, item) => Dispatcher.BeginInvoke(() => OnNotificationReceived(item));
+        _historyChangedHandler = (_, _) => Dispatcher.BeginInvoke(RefreshNotificationDrawer);
+        _displayFullscreenChangedHandler = (_, args) => Dispatcher.BeginInvoke(() =>
+        {
+            if (string.Equals(args.DeviceName, _targetDeviceName, StringComparison.OrdinalIgnoreCase))
+            {
+                OnFullscreenChanged(args.IsFullscreen);
+            }
+            if (_isPrimary)
+            {
+                UpdateDisplayRouting();
+            }
+        });
+        _activeDisplayChangedHandler = (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            if (_isPrimary)
+            {
+                UpdateDisplayRouting();
+            }
+        });
+        _foregroundChangedHandler = (_, hwnd) => Dispatcher.BeginInvoke(() =>
         {
             IntPtr myHwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != myHwnd)
@@ -259,6 +314,14 @@ public partial class NotchWindow : Window
             }
         });
 
+        _mediaService.MediaStateChanged += _mediaChangedHandler;
+        _systemStatusService.StatusChanged += _systemStatusChangedHandler;
+        _notificationService.NotificationReceived += _notificationReceivedHandler;
+        _notificationService.HistoryChanged += _historyChangedHandler;
+        _windowTracker.DisplayFullscreenChanged += _displayFullscreenChangedHandler;
+        _windowTracker.ActiveDisplayChanged += _activeDisplayChangedHandler;
+        _windowTracker.ForegroundChanged += _foregroundChangedHandler;
+
         Deactivated += (_, _) =>
         {
             if (Environment.TickCount64 - _lastPopupOpenedTick > 280)
@@ -270,13 +333,27 @@ public partial class NotchWindow : Window
             }
         };
 
+        _configManager.ConfigChanged += OnConfigChanged;
+
         Loaded += (_, _) =>
         {
             PositionTopBar();
+            ApplyTopBarLeftConfig();
             UpdateClockText();
             RenderMonthCalendar(_displayedCalendarMonth);
-            UpdateCpuRamMetrics();
-            _clockAlignmentTimer.Start();
+            if (_isPrimary)
+            {
+                UpdateCpuRamMetrics();
+                _clockAlignmentTimer.Start();
+                SyncSecondaryBars();
+                UpdateDisplayRouting();
+            }
+            else
+            {
+                RegisterSecondaryAppBar();
+                UpdateDisplayActiveVisual(animate: false);
+                ApplyIslandHostVisibility();
+            }
             ApplyMediaSnapshot(_mediaService.CurrentState);
             ApplySystemStatus(_systemStatusService.CurrentStatus);
             TrayIconsControl.ItemsSource = _shellService.NotificationArea.TrayIcons;
@@ -287,32 +364,69 @@ public partial class NotchWindow : Window
 
         Closed += (_, _) =>
         {
+            _configManager.ConfigChanged -= OnConfigChanged;
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            _mediaService.MediaStateChanged -= _mediaChangedHandler;
+            _systemStatusService.StatusChanged -= _systemStatusChangedHandler;
+            _notificationService.NotificationReceived -= _notificationReceivedHandler;
+            _notificationService.HistoryChanged -= _historyChangedHandler;
+            _windowTracker.DisplayFullscreenChanged -= _displayFullscreenChangedHandler;
+            _windowTracker.ActiveDisplayChanged -= _activeDisplayChangedHandler;
+            _windowTracker.ForegroundChanged -= _foregroundChangedHandler;
             _clockAlignmentTimer.Stop();
             _toastAutoCollapseTimer.Stop();
             _hubHoverOpenTimer.Stop();
             _hubHoverCloseTimer.Stop();
             _sliderWheelTimer.Stop();
             _visualizerStoryboard?.Stop();
+            if (_isPrimary)
+            {
+                CloseAllSecondaryBars();
+                _gpuUsageMonitor?.Dispose();
+                _settingsWindow?.Close();
+                _settingsWindow = null;
+            }
+            else
+            {
+                _taskbarGuard.UnregisterSecondaryAppBar(new WindowInteropHelper(this).Handle);
+            }
         };
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
     {
+        if (!_isPrimary) return;
         Dispatcher.BeginInvoke(() =>
         {
+            _targetDeviceName = DwmHelper.GetPrimaryMonitor()?.DeviceName ?? _targetDeviceName;
             PositionTopBar();
             _taskbarGuard.UpdateDpiScale(this);
             _taskbarGuard.RefreshForDisplayChange();
+            SyncSecondaryBars();
+            UpdateDisplayRouting();
         }, DispatcherPriority.Loaded);
     }
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);
-        PositionTopBar();
-        _taskbarGuard.UpdateDpiScale(this);
-        _taskbarGuard.RefreshForDisplayChange();
+        if (_isPositioning || _dpiRepositionQueued) return;
+
+        _dpiRepositionQueued = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            _dpiRepositionQueued = false;
+            PositionTopBar();
+            if (_isPrimary)
+            {
+                _taskbarGuard.UpdateDpiScale(this);
+                _taskbarGuard.RefreshForDisplayChange();
+            }
+            else
+            {
+                RegisterSecondaryAppBar();
+            }
+        }, DispatcherPriority.Loaded);
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -321,21 +435,324 @@ public partial class NotchWindow : Window
         DwmHelper.ConfigureShellOverlayWindow(this, enableAcrylic: false, noActivate: true);
         _windowTracker.AddIgnoredWindow(new WindowInteropHelper(this).Handle);
         PositionTopBar();
-        SourceInitializedReady?.Invoke(this, this);
+        if (_isPrimary)
+        {
+            SourceInitializedReady?.Invoke(this, this);
+        }
+        else
+        {
+            RegisterSecondaryAppBar();
+        }
+    }
+
+    private void RegisterSecondaryAppBar()
+    {
+        if (_isPrimary) return;
+        DisplayMonitorInfo? mon = DwmHelper.GetMonitorByDeviceName(_targetDeviceName);
+        if (mon != null)
+        {
+            _taskbarGuard.RegisterOrUpdateSecondaryAppBar(new WindowInteropHelper(this).Handle, mon);
+        }
     }
 
     private void PositionTopBar()
     {
-        DwmHelper.GetPrimaryMonitorDipBounds(
-            this,
-            out double screenLeft,
-            out double screenTop,
-            out double screenWidth,
-            out _);
+        if (_isPositioning) return;
+        _isPositioning = true;
 
-        Left = screenLeft;
-        Top = screenTop;
-        Width = screenWidth;
+        try
+        {
+            DisplayMonitorInfo? mon = _isPrimary
+                ? DwmHelper.GetPrimaryMonitor()
+                : DwmHelper.GetMonitorByDeviceName(_targetDeviceName);
+
+            if (mon != null)
+            {
+                _targetDeviceName = mon.DeviceName;
+                double scaleX = mon.DpiScaleX > 0 ? mon.DpiScaleX : 1.0;
+                double scaleY = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
+                int targetWidthPx = mon.Bounds.Width;
+                int targetHeightPx = (int)Math.Round(600.0 * scaleY);
+
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    // Two-step move across mixed-DPI monitors so WPF PerMonitorV2 processes WM_DPICHANGED
+                    // on a tiny temporary rect instead of inflating the full-width bar across adjacent monitors.
+                    DisplayMonitorInfo? currentMon = DwmHelper.GetMonitorFromWindow(hwnd);
+                    bool dpiDiffers = currentMon != null &&
+                                      (Math.Abs(currentMon.DpiScaleX - scaleX) > 0.01 ||
+                                       Math.Abs(currentMon.DpiScaleY - scaleY) > 0.01);
+                    if (dpiDiffers)
+                    {
+                        DwmHelper.PositionWindowOnMonitorPixels(
+                            this,
+                            mon.Bounds.Left,
+                            mon.Bounds.Top,
+                            120,
+                            60,
+                            ensureTopmost: false);
+                    }
+                }
+
+                // Set WPF logical DIP size to match the target monitor's exact physical pixels / DPI.
+                Width = targetWidthPx / scaleX;
+                Height = 600.0;
+
+                DwmHelper.PositionWindowOnMonitorPixels(
+                    this,
+                    mon.Bounds.Left,
+                    mon.Bounds.Top,
+                    targetWidthPx,
+                    targetHeightPx,
+                    ensureTopmost: !_isFullscreenHidden);
+
+                // Re-enforce once asynchronously if WPF changed DPI asynchronously during Show/move.
+                if (hwnd != IntPtr.Zero &&
+                    NativeMethods.GetWindowRect(hwnd, out NativeMethods.RECT actual) &&
+                    (Math.Abs(actual.Left - mon.Bounds.Left) > 2 || Math.Abs(actual.Width - targetWidthPx) > 2) &&
+                    !_dpiRepositionQueued)
+                {
+                    _dpiRepositionQueued = true;
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        _dpiRepositionQueued = false;
+                        PositionTopBar();
+                        if (!_isPrimary) RegisterSecondaryAppBar();
+                    }, DispatcherPriority.Render);
+                }
+                return;
+            }
+
+            DwmHelper.GetPrimaryMonitorDipBounds(
+                this,
+                out double screenLeft,
+                out double screenTop,
+                out double screenWidth,
+                out _);
+
+            Left = screenLeft;
+            Top = screenTop;
+            Width = screenWidth;
+        }
+        finally
+        {
+            _isPositioning = false;
+        }
+    }
+
+    private void SyncSecondaryBars()
+    {
+        if (!_isPrimary) return;
+
+        bool enableAll = _configManager.Config.Displays.MenuBarOnAllDisplays;
+        _taskbarGuard.SetReserveAllDisplays(enableAll);
+
+        if (!enableAll)
+        {
+            CloseAllSecondaryBars();
+            return;
+        }
+
+        var secondaryMonitors = DwmHelper.GetAllMonitors()
+            .Where(m => !m.IsPrimary)
+            .ToList();
+
+        var activeKeys = new HashSet<string>(secondaryMonitors.Select(m => m.DeviceName), StringComparer.OrdinalIgnoreCase);
+
+        // Close bars for disconnected monitors
+        foreach (string key in _secondaryBars.Keys.Where(k => !activeKeys.Contains(k)).ToList())
+        {
+            CloseSecondaryBar(key);
+        }
+
+        // Update existing or create new bars for secondary monitors
+        foreach (DisplayMonitorInfo mon in secondaryMonitors)
+        {
+            if (_secondaryBars.TryGetValue(mon.DeviceName, out NotchWindow? existing))
+            {
+                existing._targetDeviceName = mon.DeviceName;
+                existing.PositionTopBar();
+                existing.RegisterSecondaryAppBar();
+                existing.ApplySharedTelemetry(_lastCpuText, _lastCpuBrush, _lastRamText, _lastRamBrush, _lastGpuText, _lastGpuBrush);
+            }
+            else
+            {
+                var bar = new NotchWindow(
+                    _configManager,
+                    _mediaService,
+                    _systemStatusService,
+                    _shellService,
+                    _notificationService,
+                    _windowTracker,
+                    _taskbarGuard,
+                    isPrimary: false,
+                    targetDeviceName: mon.DeviceName)
+                {
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Width = 120,
+                    Height = 60
+                };
+                _secondaryBars[mon.DeviceName] = bar;
+                bar.Show();
+                bar.ApplySharedTelemetry(_lastCpuText, _lastCpuBrush, _lastRamText, _lastRamBrush, _lastGpuText, _lastGpuBrush);
+            }
+        }
+    }
+
+    private void CloseSecondaryBar(string deviceName)
+    {
+        if (_secondaryBars.TryGetValue(deviceName, out NotchWindow? bar))
+        {
+            _secondaryBars.Remove(deviceName);
+            try { bar.Close(); } catch { }
+        }
+    }
+
+    private void CloseAllSecondaryBars()
+    {
+        foreach (string key in _secondaryBars.Keys.ToList())
+        {
+            CloseSecondaryBar(key);
+        }
+    }
+
+    private void UpdateDisplayRouting()
+    {
+        if (!_isPrimary) return;
+
+        string activeDevice = _windowTracker.ActiveDisplayDeviceName;
+        if (string.IsNullOrWhiteSpace(activeDevice))
+        {
+            activeDevice = _targetDeviceName;
+        }
+
+        bool hasSecondary = _secondaryBars.Count > 0;
+        if (!hasSecondary)
+        {
+            SetDisplayActiveState(isActive: true, isIslandHost: true);
+            return;
+        }
+
+        // Determine which display should host the Dynamic Island (prefer active display if it has a bar and is not fullscreen)
+        string hostDevice = _targetDeviceName;
+        if (string.Equals(activeDevice, _targetDeviceName, StringComparison.OrdinalIgnoreCase) && !_isFullscreenHidden)
+        {
+            hostDevice = _targetDeviceName;
+        }
+        else if (_secondaryBars.ContainsKey(activeDevice) && !_windowTracker.IsDisplayFullscreen(activeDevice))
+        {
+            hostDevice = activeDevice;
+        }
+        else if (_isFullscreenHidden)
+        {
+            string? fallback = _secondaryBars.Keys.FirstOrDefault(k => !_windowTracker.IsDisplayFullscreen(k));
+            if (fallback != null)
+            {
+                hostDevice = fallback;
+            }
+        }
+
+        SetDisplayActiveState(
+            isActive: string.Equals(_targetDeviceName, activeDevice, StringComparison.OrdinalIgnoreCase),
+            isIslandHost: string.Equals(_targetDeviceName, hostDevice, StringComparison.OrdinalIgnoreCase));
+
+        foreach (var kvp in _secondaryBars)
+        {
+            bool isBarActive = string.Equals(kvp.Key, activeDevice, StringComparison.OrdinalIgnoreCase);
+            bool isBarHost = string.Equals(kvp.Key, hostDevice, StringComparison.OrdinalIgnoreCase);
+            kvp.Value.SetDisplayActiveState(isBarActive, isBarHost);
+        }
+    }
+
+    private void SetDisplayActiveState(bool isActive, bool isIslandHost)
+    {
+        _isActiveDisplay = isActive;
+        bool hostChanged = _isIslandHost != isIslandHost;
+        _isIslandHost = isIslandHost;
+
+        UpdateDisplayActiveVisual(animate: true);
+        if (hostChanged)
+        {
+            ApplyIslandHostVisibility();
+        }
+    }
+
+    private void ApplyIslandHostVisibility()
+    {
+        if (_isIslandHost)
+        {
+            DynamicIslandShell.Visibility = Visibility.Visible;
+            if (_islandState != DynamicIslandState.NotificationToast && _islandState != DynamicIslandState.ExpandedHub)
+            {
+                TransitionDynamicIsland(GetDefaultIslandState());
+            }
+        }
+        else if (!_isCenterHubOpen)
+        {
+            _toastAutoCollapseTimer.Stop();
+            DynamicIslandShell.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private bool HasAnyPopupOpen() =>
+        _isCenterHubOpen || _isTrayPopupOpen || _isVolumePopupOpen || _isBrightnessPopupOpen || _isClockPopupOpen;
+
+    private void UpdateDisplayActiveVisual(bool animate = true)
+    {
+        double targetOpacity = (_isPrimary && _secondaryBars.Count == 0) ||
+                               _isActiveDisplay ||
+                               TopBarBorder.IsMouseOver ||
+                               HasAnyPopupOpen()
+            ? 1.0
+            : 0.65;
+
+        if (!animate)
+        {
+            TopBarContentGrid.BeginAnimation(OpacityProperty, null);
+            TopBarContentGrid.Opacity = targetOpacity;
+            return;
+        }
+
+        TopBarContentGrid.BeginAnimation(
+            OpacityProperty,
+            new DoubleAnimation(targetOpacity, TimeSpan.FromMilliseconds(160))
+            {
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+            });
+    }
+
+    private void TopBarBorder_MouseEnter(object sender, MouseEventArgs e)
+    {
+        UpdateDisplayActiveVisual(animate: true);
+    }
+
+    private void TopBarBorder_MouseLeave(object sender, MouseEventArgs e)
+    {
+        UpdateDisplayActiveVisual(animate: true);
+    }
+
+    internal void ApplySharedTelemetry(
+        string cpuText,
+        Brush cpuBrush,
+        string ramText,
+        Brush ramBrush,
+        string gpuText,
+        Brush gpuBrush)
+    {
+        _lastCpuText = cpuText;
+        _lastCpuBrush = cpuBrush;
+        _lastRamText = ramText;
+        _lastRamBrush = ramBrush;
+        _lastGpuText = gpuText;
+        _lastGpuBrush = gpuBrush;
+
+        TopCpuText.Text = cpuText;
+        CpuStatusDot.Fill = cpuBrush;
+        TopRamText.Text = ramText;
+        RamStatusDot.Fill = ramBrush;
+        TopGpuText.Text = gpuText;
+        GpuStatusDot.Fill = gpuBrush;
     }
 
     private void UpdateClockText()
@@ -358,10 +775,12 @@ public partial class NotchWindow : Window
                 if (total > 0)
                 {
                     int cpuPercent = (int)Math.Clamp(Math.Round(((total - idleDelta) * 100.0) / total), 0, 100);
-                    TopCpuText.Text = $"CPU {cpuPercent}%";
-                    CpuStatusDot.Fill = cpuPercent >= 85
+                    _lastCpuText = $"CPU {cpuPercent}%";
+                    _lastCpuBrush = cpuPercent >= 85
                         ? BatteryLowBrush
                         : (cpuPercent >= 65 ? SemanticWarnBrush : BatteryChargingBrush);
+                    TopCpuText.Text = _lastCpuText;
+                    CpuStatusDot.Fill = _lastCpuBrush;
                 }
             }
 
@@ -377,11 +796,101 @@ public partial class NotchWindow : Window
         if (NativeMethods.GlobalMemoryStatusEx(ref memStatus))
         {
             uint ramLoad = memStatus.dwMemoryLoad;
-            TopRamText.Text = $"RAM {ramLoad}%";
-            RamStatusDot.Fill = ramLoad >= 85
+            _lastRamText = $"RAM {ramLoad}%";
+            _lastRamBrush = ramLoad >= 85
                 ? BatteryLowBrush
                 : (ramLoad >= 70 ? SemanticWarnBrush : BatteryChargingBrush);
+            TopRamText.Text = _lastRamText;
+            RamStatusDot.Fill = _lastRamBrush;
         }
+
+        BroadcastTelemetryToSecondaryBars();
+
+        if (_gpuUsageMonitor != null &&
+            _configManager.Config.TopBarLeft.ShowGpuUsage &&
+            Interlocked.CompareExchange(ref _isSamplingGpu, 1, 0) == 0)
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    int gpuPercent = _gpuUsageMonitor.SampleUsagePercent();
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        _lastGpuText = _gpuUsageMonitor.IsAvailable ? $"GPU {gpuPercent}%" : "GPU --";
+                        _lastGpuBrush = !_gpuUsageMonitor.IsAvailable
+                            ? CalendarDimmedDayBrush
+                            : (gpuPercent >= 85
+                                ? BatteryLowBrush
+                                : (gpuPercent >= 65 ? SemanticWarnBrush : BatteryChargingBrush));
+                        TopGpuText.Text = _lastGpuText;
+                        GpuStatusDot.Fill = _lastGpuBrush;
+                        BroadcastTelemetryToSecondaryBars();
+                    });
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _isSamplingGpu, 0);
+                }
+            });
+        }
+    }
+
+    private void BroadcastTelemetryToSecondaryBars()
+    {
+        if (!_isPrimary) return;
+        foreach (NotchWindow bar in _secondaryBars.Values)
+        {
+            bar.UpdateClockText();
+            bar.ApplySharedTelemetry(_lastCpuText, _lastCpuBrush, _lastRamText, _lastRamBrush, _lastGpuText, _lastGpuBrush);
+        }
+    }
+
+    private void OnConfigChanged(object? sender, EventArgs e)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            ApplyTopBarLeftConfig();
+            if (_isPrimary)
+            {
+                SyncSecondaryBars();
+                UpdateDisplayRouting();
+            }
+        });
+    }
+
+    private void ApplyTopBarLeftConfig()
+    {
+        TopBarLeftConfig cfg = _configManager.Config.TopBarLeft;
+
+        bool anyShortcut = cfg.ShowExplorerShortcut || cfg.ShowSettingsShortcut ||
+                           cfg.ShowTaskManagerShortcut || cfg.ShowTerminalShortcut;
+        bool anyMonitor = cfg.ShowCpuUsage || cfg.ShowRamUsage || cfg.ShowGpuUsage;
+
+        TopBarLeftShortcutsSeparator.Visibility = anyShortcut ? Visibility.Visible : Visibility.Collapsed;
+        TopShortcutExplorerButton.Visibility = cfg.ShowExplorerShortcut ? Visibility.Visible : Visibility.Collapsed;
+        TopShortcutSettingsButton.Visibility = cfg.ShowSettingsShortcut ? Visibility.Visible : Visibility.Collapsed;
+        TopShortcutTaskManagerButton.Visibility = cfg.ShowTaskManagerShortcut ? Visibility.Visible : Visibility.Collapsed;
+        TopShortcutTerminalButton.Visibility = cfg.ShowTerminalShortcut ? Visibility.Visible : Visibility.Collapsed;
+
+        TopBarLeftMonitorsSeparator.Visibility = anyMonitor ? Visibility.Visible : Visibility.Collapsed;
+        TopMonitorsButton.Visibility = anyMonitor ? Visibility.Visible : Visibility.Collapsed;
+
+        CpuMonitorGroup.Visibility = cfg.ShowCpuUsage ? Visibility.Visible : Visibility.Collapsed;
+        RamMonitorGroup.Visibility = cfg.ShowRamUsage ? Visibility.Visible : Visibility.Collapsed;
+        GpuMonitorGroup.Visibility = cfg.ShowGpuUsage ? Visibility.Visible : Visibility.Collapsed;
+
+        MonitorSepCpuRam.Visibility = (cfg.ShowCpuUsage && (cfg.ShowRamUsage || cfg.ShowGpuUsage))
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        MonitorSepRamGpu.Visibility = (cfg.ShowRamUsage && cfg.ShowGpuUsage)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        Visibility dotVis = cfg.ShowStatusDots ? Visibility.Visible : Visibility.Collapsed;
+        CpuStatusDot.Visibility = dotVis;
+        RamStatusDot.Visibility = dotVis;
+        GpuStatusDot.Visibility = dotVis;
     }
 
     private DynamicIslandState GetDefaultIslandState() =>
@@ -420,7 +929,7 @@ public partial class NotchWindow : Window
         };
         double targetHeight = newState switch
         {
-            DynamicIslandState.ExpandedHub => _showingAlertsTab ? 252 : 148,
+            DynamicIslandState.ExpandedHub => _showingAlertsTab ? 304 : 148,
             DynamicIslandState.NotificationToast => 84,
             DynamicIslandState.MediaPill => 26,
             _ => 30
@@ -813,6 +1322,11 @@ public partial class NotchWindow : Window
         {
             Visibility = Visibility.Visible;
             PositionTopBar();
+            if (!_isPrimary)
+            {
+                RegisterSecondaryAppBar();
+            }
+            UpdateDisplayActiveVisual(animate: false);
             DwmHelper.EnsureTopmost(this);
         }
     }
@@ -835,7 +1349,10 @@ public partial class NotchWindow : Window
         if (_islandState != DynamicIslandState.NotificationToast &&
             _islandState != DynamicIslandState.ExpandedHub)
         {
-            TransitionDynamicIsland(GetDefaultIslandState());
+            if (_isIslandHost)
+            {
+                TransitionDynamicIsland(GetDefaultIslandState());
+            }
         }
     }
 
@@ -1056,6 +1573,12 @@ public partial class NotchWindow : Window
     {
         RefreshNotificationDrawer();
 
+        // Only the active Dynamic Island host monitor shows the toast (prevents duplicate toasts across displays)
+        if (!_isIslandHost || _isFullscreenHidden)
+        {
+            return;
+        }
+
         _activeToastNotificationId = item.Id;
         _activeToastIsAlarm = item.IsAlarm;
         _lastToastItem = item;
@@ -1085,34 +1608,47 @@ public partial class NotchWindow : Window
 
     private void RefreshNotificationDrawer()
     {
-        var recentTray = _notificationService.GetRecentNotifications(8);
-        var recentClock = _notificationService.GetRecentNotifications(15);
-        NotificationHistoryList.ItemsSource = recentTray;
-        ClockNotificationList.ItemsSource = recentClock;
+        var allRecent = _notificationService.GetRecentNotifications(50);
 
-        if (recentTray.Count == 0)
+        var trayView = new System.Windows.Data.ListCollectionView(allRecent);
+        trayView.GroupDescriptions.Add(new System.Windows.Data.PropertyGroupDescription(nameof(NotificationItem.DateGroup)));
+        NotificationHistoryList.ItemsSource = trayView;
+
+        var clockView = new System.Windows.Data.ListCollectionView(allRecent);
+        clockView.GroupDescriptions.Add(new System.Windows.Data.PropertyGroupDescription(nameof(NotificationItem.DateGroup)));
+        ClockNotificationList.ItemsSource = clockView;
+
+        bool isEmpty = allRecent.Count == 0;
+        if (isEmpty)
         {
             string emptyMsg = _notificationService.IsListenerActive
-                ? "No recent notifications."
+                ? "You're all caught up"
                 : _notificationService.StatusMessage;
             NotificationEmptyText.Text = emptyMsg;
-            NotificationEmptyText.Visibility = Visibility.Visible;
-            ClockNotificationEmptyText.Visibility = Visibility.Visible;
+            NotificationEmptyState.Visibility = Visibility.Visible;
+            ClockNotificationEmptyState.Visibility = Visibility.Visible;
         }
         else
         {
-            NotificationEmptyText.Visibility = Visibility.Collapsed;
-            ClockNotificationEmptyText.Visibility = Visibility.Collapsed;
+            NotificationEmptyState.Visibility = Visibility.Collapsed;
+            ClockNotificationEmptyState.Visibility = Visibility.Collapsed;
         }
 
         int count = _notificationService.HistoryCount;
+        string countText = count.ToString(CultureInfo.InvariantCulture);
         AlertsTabLabel.Text = count > 0 ? $"Tray ({count})" : "Tray";
-        ClockNotifCountBadge.Text = count.ToString(CultureInfo.InvariantCulture);
+        TrayNotifCountBadge.Text = countText;
+        ClockNotifCountBadge.Text = countText;
+
+        TrayClearAllButton.IsEnabled = !isEmpty;
+        ClockClearAllButton.IsEnabled = !isEmpty;
 
         bool dnd = _notificationService.IsDoNotDisturb;
         QuickDndText.Text = dnd ? "DND On" : "DND";
         QuickDndIcon.Fill = (Brush)FindResource(dnd ? "AccentBrush" : "PrimaryTextBrush");
         QuickDndButton.Background = dnd ? QuickTileActiveBrush : QuickTileIdleBrush;
+        TrayDndToggle.IsChecked = dnd;
+        ClockDndToggle.IsChecked = dnd;
     }
 
     private void TopBarBorder_RightClick(object sender, MouseButtonEventArgs e)
@@ -1120,17 +1656,45 @@ public partial class NotchWindow : Window
         if (sender is not FrameworkElement fe) return;
         ShowGlassContextMenu(fe, new[]
         {
+            ("NixanDeck Settings...", (Action)OpenSettingsWindow),
+            ("Open Control Hub", (Action)(() => SetCenterHubOpen(true))),
+            ("Task Manager", (Action)(() => LaunchShellUri("taskmgr.exe"))),
+            ("Windows Settings", (Action)(() => LaunchShellUri("ms-settings:"))),
+            ("Toggle Windows Taskbar (Ctrl+Alt+Shift+R)", (Action)(() => _taskbarGuard.ToggleSystemTaskbar())),
             ("Restore Default Windows & Exit", (Action)(() =>
             {
                 _taskbarGuard.ShowSystemTaskbar();
                 Application.Current.Shutdown();
-            })),
-            ("Toggle Windows Taskbar (Ctrl+Alt+Shift+R)", (Action)(() => _taskbarGuard.ToggleSystemTaskbar())),
-            ("Open Control Hub", (Action)(() => SetCenterHubOpen(true))),
-            ("Task Manager", (Action)(() => LaunchShellUri("taskmgr.exe"))),
-            ("Windows Settings", (Action)(() => LaunchShellUri("ms-settings:")))
+            }))
         });
         e.Handled = true;
+    }
+
+    private void OpenNixanDeckSettings_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        SetCenterHubOpen(false);
+        OpenSettingsWindow();
+    }
+
+    private void OpenSettingsWindow()
+    {
+        CloseTransientPopups();
+
+        if (_settingsWindow != null)
+        {
+            if (_settingsWindow.WindowState == WindowState.Minimized)
+            {
+                _settingsWindow.WindowState = WindowState.Normal;
+            }
+            _settingsWindow.Activate();
+            return;
+        }
+
+        _settingsWindow = new SettingsWindow(_configManager, _notificationService);
+        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+        _settingsWindow.Show();
+        _settingsWindow.Activate();
     }
 
     // --- Left Top Bar Shortcuts & Windows Start ---
@@ -1172,6 +1736,7 @@ public partial class NotchWindow : Window
         if (sender is not FrameworkElement fe) return;
         ShowGlassContextMenu(fe, new[]
         {
+            ("NixanDeck Settings...", (Action)OpenSettingsWindow),
             ("Settings", (Action)(() => LaunchShellUri("ms-settings:"))),
             ("Task Manager", (Action)(() => LaunchShellUri("taskmgr.exe"))),
             ("Toggle Windows Taskbar (Ctrl+Alt+Shift+R)", (Action)(() => _taskbarGuard.ToggleSystemTaskbar())),
@@ -2013,7 +2578,7 @@ public partial class NotchWindow : Window
 
         if (animateResize && _islandState == DynamicIslandState.ExpandedHub)
         {
-            double targetHeight = _showingAlertsTab ? 252 : 148;
+            double targetHeight = _showingAlertsTab ? 304 : 148;
             var resizeEasing = new ExponentialEase { EasingMode = EasingMode.EaseOut, Exponent = 4.2 };
             DynamicIslandShell.BeginAnimation(
                 HeightProperty,
@@ -2027,11 +2592,13 @@ public partial class NotchWindow : Window
         _notificationService.ClearAll();
     }
 
-    private void TestNotification_Click(object sender, RoutedEventArgs e)
+    private void DismissNotificationItem_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        SetCenterHubOpen(false);
-        _notificationService.TriggerTestNotification();
+        if (sender is FrameworkElement { Tag: NotificationItem item })
+        {
+            _notificationService.DismissNotification(item.Id);
+        }
     }
 
     // --- System Tray Dropdown & Icons Forwarding ---

@@ -17,6 +17,7 @@ public sealed class ConfigManager
     private readonly string _configPath;
 
     public AppConfig Config { get; private set; } = new();
+    public event EventHandler? ConfigChanged;
 
     public ConfigManager()
     {
@@ -37,6 +38,8 @@ public sealed class ConfigManager
                 if (loaded != null)
                 {
                     loaded.PinnedApps ??= new List<PinnedAppItem>();
+                    loaded.TopBarLeft ??= new TopBarLeftConfig();
+                    loaded.Displays ??= new DisplaysConfig();
                     int removedInvalid = loaded.PinnedApps.RemoveAll(p =>
                         !string.IsNullOrWhiteSpace(p.AppUserModelId) &&
                         p.AppUserModelId.Contains("__", StringComparison.Ordinal));
@@ -110,6 +113,8 @@ public sealed class ConfigManager
         {
             // Ignore IO errors on save to avoid crashing shell
         }
+
+        ConfigChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private static AppConfig CreateDefaultConfig() => new()

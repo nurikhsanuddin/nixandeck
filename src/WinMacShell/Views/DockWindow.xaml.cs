@@ -46,11 +46,17 @@ public partial class DockWindow : Window
     private bool _shouldAutoHide;
     private bool _isHiddenByAutoHide;
     private bool _isFullscreenHidden;
+    private bool _isPositioning;
+    private bool _dpiRepositionQueued;
     private bool _hasAttemptedElevatedWatchdogLaunch;
     private IntPtr _lastForegroundAppHwnd;
     private IntPtr _mouseDownActiveHwnd;
     private IntPtr _lastDockActivatedHwnd;
     private long _lastDockActivatedTick;
+    private string _currentMonitorDeviceName = string.Empty;
+    private string _pendingMonitorDeviceName = string.Empty;
+    private long _pendingMonitorEnterTick;
+    private const long MonitorSwitchDwellMs = 250;
 
     public DockWindow(ConfigManager configManager, ShellService shellService, WindowTracker windowTracker)
     {
@@ -94,9 +100,33 @@ public partial class DockWindow : Window
 
         _edgeCursorTimer.Tick += (_, _) => CheckBottomEdgeCursorHover();
 
+        _currentMonitorDeviceName = DwmHelper.GetPrimaryMonitor()?.DeviceName ?? string.Empty;
         _shellService.TasksChanged += (_, _) => Dispatcher.BeginInvoke(RebuildDockItems);
-        _windowTracker.DockOverlapChanged += (_, overlap) => Dispatcher.BeginInvoke(() => OnDockOverlapChanged(overlap));
-        _windowTracker.FullscreenChanged += (_, fs) => Dispatcher.BeginInvoke(() => OnFullscreenChanged(fs));
+        _windowTracker.DisplayOverlapChanged += (_, args) => Dispatcher.BeginInvoke(() =>
+        {
+            if (string.Equals(args.DeviceName, _currentMonitorDeviceName, StringComparison.OrdinalIgnoreCase))
+            {
+                OnDockOverlapChanged(args.IsOverlap);
+            }
+        });
+        _windowTracker.DisplayFullscreenChanged += (_, args) => Dispatcher.BeginInvoke(() =>
+        {
+            if (string.Equals(args.DeviceName, _currentMonitorDeviceName, StringComparison.OrdinalIgnoreCase))
+            {
+                OnFullscreenChanged(args.IsFullscreen);
+            }
+        });
+        _configManager.ConfigChanged += (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            if (!_configManager.Config.Displays.DockFollowsCursor)
+            {
+                string primaryKey = DwmHelper.GetPrimaryMonitor()?.DeviceName ?? string.Empty;
+                if (!string.Equals(_currentMonitorDeviceName, primaryKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    SwitchToMonitor(primaryKey, revealImmediately: false);
+                }
+            }
+        });
         _windowTracker.ForegroundChanged += (_, hwnd) => Dispatcher.BeginInvoke(() =>
         {
             if (hwnd != IntPtr.Zero &&
@@ -139,15 +169,26 @@ public partial class DockWindow : Window
     {
         Dispatcher.BeginInvoke(() =>
         {
+            if (DwmHelper.GetMonitorByDeviceName(_currentMonitorDeviceName) == null)
+            {
+                _currentMonitorDeviceName = DwmHelper.GetPrimaryMonitor()?.DeviceName ?? string.Empty;
+            }
             PositionBottomCenter();
             _windowTracker.EvaluateForegroundState();
+            ApplyCurrentMonitorState();
         }, DispatcherPriority.Loaded);
     }
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);
-        PositionBottomCenter();
+        if (_isPositioning || _dpiRepositionQueued) return;
+        _dpiRepositionQueued = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            _dpiRepositionQueued = false;
+            PositionBottomCenter();
+        }, DispatcherPriority.Loaded);
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -158,22 +199,163 @@ public partial class DockWindow : Window
         PositionBottomCenter();
     }
 
+    private DisplayMonitorInfo? GetTargetMonitor()
+    {
+        DisplayMonitorInfo? mon = DwmHelper.GetMonitorByDeviceName(_currentMonitorDeviceName);
+        if (mon == null)
+        {
+            mon = DwmHelper.GetPrimaryMonitor();
+            if (mon != null)
+            {
+                _currentMonitorDeviceName = mon.DeviceName;
+            }
+        }
+        return mon;
+    }
+
     public void PositionBottomCenter()
     {
-        if (ActualWidth <= 0 || ActualHeight <= 0) return;
-        DwmHelper.GetPrimaryMonitorDipBounds(
-            this,
-            out double screenLeft,
-            out double screenTop,
-            out double screenWidth,
-            out double screenHeight);
+        if (_isPositioning || ActualWidth <= 0 || ActualHeight <= 0) return;
+        _isPositioning = true;
 
-        Left = screenLeft + (screenWidth - ActualWidth) / 2.0;
-        Top = screenTop + screenHeight - ActualHeight;
+        try
+        {
+            DisplayMonitorInfo? mon = GetTargetMonitor();
+            if (mon != null)
+            {
+                double scaleX = mon.DpiScaleX > 0 ? mon.DpiScaleX : 1.0;
+                double scaleY = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
+                int widthPx = (int)Math.Round(ActualWidth * scaleX);
+                int heightPx = (int)Math.Round(ActualHeight * scaleY);
+                int leftPx = mon.Bounds.Left + (mon.Bounds.Width - widthPx) / 2;
+                int topPx = mon.Bounds.Bottom - heightPx;
+
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    DisplayMonitorInfo? currentMon = DwmHelper.GetMonitorFromWindow(hwnd);
+                    bool dpiDiffers = currentMon != null &&
+                                      (Math.Abs(currentMon.DpiScaleX - scaleX) > 0.01 ||
+                                       Math.Abs(currentMon.DpiScaleY - scaleY) > 0.01);
+                    if (dpiDiffers)
+                    {
+                        // Move into target monitor DPI first so WM_DPICHANGED completes cleanly.
+                        DwmHelper.PositionWindowOnMonitorPixels(
+                            this,
+                            mon.Bounds.Left + mon.Bounds.Width / 2,
+                            mon.Bounds.Bottom - 60,
+                            10,
+                            10,
+                            ensureTopmost: false);
+                    }
+                }
+
+                DwmHelper.PositionWindowOnMonitorPixels(
+                    this,
+                    leftPx,
+                    topPx,
+                    widthPx,
+                    heightPx,
+                    ensureTopmost: !_isFullscreenHidden);
+                return;
+            }
+
+            DwmHelper.GetPrimaryMonitorDipBounds(
+                this,
+                out double screenLeft,
+                out double screenTop,
+                out double screenWidth,
+                out double screenHeight);
+
+            Left = screenLeft + (screenWidth - ActualWidth) / 2.0;
+            Top = screenTop + screenHeight - ActualHeight;
+        }
+        finally
+        {
+            _isPositioning = false;
+        }
+    }
+
+    private void ApplyCurrentMonitorState()
+    {
+        OnFullscreenChanged(_windowTracker.IsDisplayFullscreen(_currentMonitorDeviceName));
+        OnDockOverlapChanged(_windowTracker.IsDisplayOverlapped(_currentMonitorDeviceName));
+    }
+
+    private void SwitchToMonitor(string deviceName, bool revealImmediately)
+    {
+        if (string.IsNullOrWhiteSpace(deviceName)) return;
+        DisplayMonitorInfo? mon = DwmHelper.GetMonitorByDeviceName(deviceName);
+        if (mon == null) return;
+
+        _pendingMonitorDeviceName = string.Empty;
+        _pendingMonitorEnterTick = 0;
+        _currentMonitorDeviceName = mon.DeviceName;
+        PositionBottomCenter();
+
+        bool isFs = _windowTracker.IsDisplayFullscreen(_currentMonitorDeviceName);
+        bool isOverlap = _windowTracker.IsDisplayOverlapped(_currentMonitorDeviceName);
+        _shouldAutoHide = _configManager.Config.AutoHideDock && isOverlap;
+        _isFullscreenHidden = isFs;
+        Visibility = isFs ? Visibility.Collapsed : Visibility.Visible;
+
+        if (!isFs)
+        {
+            BottomHoverStrip.Visibility = _shouldAutoHide ? Visibility.Visible : Visibility.Collapsed;
+            if (revealImmediately || !_shouldAutoHide)
+            {
+                _hideDelayTimer.Stop();
+                DwmHelper.EnsureTopmost(this);
+                SetDockSlideHidden(false);
+            }
+            else
+            {
+                SetDockSlideHidden(true);
+            }
+        }
     }
 
     private void CheckBottomEdgeCursorHover()
     {
+        // Check macOS-style bottom-edge cursor dwell on any OTHER connected monitor
+        if (_configManager.Config.Displays.DockFollowsCursor &&
+            NativeMethods.GetCursorPos(out NativeMethods.POINT cursorPt))
+        {
+            DisplayMonitorInfo? cursorMon = DwmHelper.GetMonitorFromPoint(cursorPt);
+            if (cursorMon != null &&
+                !string.Equals(cursorMon.DeviceName, _currentMonitorDeviceName, StringComparison.OrdinalIgnoreCase))
+            {
+                double monScaleY = cursorMon.DpiScaleY > 0 ? cursorMon.DpiScaleY : 1.0;
+                int edgePx = (int)Math.Ceiling(6.0 * monScaleY);
+                bool atBottomEdge = cursorPt.Y >= cursorMon.Bounds.Bottom - edgePx &&
+                                    cursorPt.Y <= cursorMon.Bounds.Bottom;
+
+                if (atBottomEdge && !_windowTracker.IsDisplayFullscreen(cursorMon.DeviceName))
+                {
+                    if (!string.Equals(_pendingMonitorDeviceName, cursorMon.DeviceName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _pendingMonitorDeviceName = cursorMon.DeviceName;
+                        _pendingMonitorEnterTick = Environment.TickCount64;
+                    }
+                    else if (Environment.TickCount64 - _pendingMonitorEnterTick >= MonitorSwitchDwellMs)
+                    {
+                        SwitchToMonitor(cursorMon.DeviceName, revealImmediately: true);
+                        return;
+                    }
+                }
+                else
+                {
+                    _pendingMonitorDeviceName = string.Empty;
+                    _pendingMonitorEnterTick = 0;
+                }
+            }
+            else
+            {
+                _pendingMonitorDeviceName = string.Empty;
+                _pendingMonitorEnterTick = 0;
+            }
+        }
+
         if (_isFullscreenHidden) return;
 
         // Also keep foreground tracking up to date for elevated windows (e.g. Task Manager) where WinEventHook is filtered by UIPI
@@ -223,14 +405,29 @@ public partial class DockWindow : Window
     private bool IsCursorNearBottomDockEdge()
     {
         if (!NativeMethods.GetCursorPos(out NativeMethods.POINT pt)) return false;
-        if (!DwmHelper.GetPrimaryMonitorDpiScale(out double scaleX, out double scaleY))
+
+        DisplayMonitorInfo? mon = GetTargetMonitor();
+        NativeMethods.RECT monitorRect;
+        double scaleX;
+        double scaleY;
+
+        if (mon != null)
         {
-            DpiScale dpi = VisualTreeHelper.GetDpi(this);
-            scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
-            scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+            monitorRect = mon.Bounds;
+            scaleX = mon.DpiScaleX > 0 ? mon.DpiScaleX : 1.0;
+            scaleY = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
+        }
+        else
+        {
+            if (!DwmHelper.GetPrimaryMonitorDpiScale(out scaleX, out scaleY))
+            {
+                DpiScale dpi = VisualTreeHelper.GetDpi(this);
+                scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+                scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+            }
+            DwmHelper.GetPrimaryMonitorRect(out monitorRect);
         }
 
-        DwmHelper.GetPrimaryMonitorRect(out NativeMethods.RECT monitorRect);
         int edgeThresholdPx = (int)Math.Ceiling(6.0 * scaleY);
         int halfDockPx = (int)Math.Ceiling(Math.Max(ActualWidth / 2.0 + 48.0, 220.0) * scaleX);
         int centerX = monitorRect.Left + (monitorRect.Right - monitorRect.Left) / 2;

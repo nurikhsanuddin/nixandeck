@@ -47,16 +47,15 @@ Located at the center of the top bar, the **Dynamic Island** morphs smoothly usi
     - **Bluetooth** (Direct Bluetooth Radio On/Off toggle via `Windows.Devices.Radios` | Right-Click: Bluetooth Settings)
     - **Snip** (Screen Snip `ms-screenclip:` | Right-Click: Snipping Tool)
   - **Quick Header Shortcuts:** Night Light, Mobile Hotspot, Lock PC (`Win+L`), and Windows Settings.
-  - **Tray Tab:** Clean, scrollbar-free notification drawer with a **Clear All** button and click-to-activate app switching.
+  - **Tray Tab:** Clean dark-glass notification drawer displaying up to **50 recent notifications** with temporal grouping (`Today`, `Yesterday`, date), 2-line body previews, hover-to-dismiss (`×`), an inline **DND** toggle pill, a slim auto-hiding scrollbar, a **Clear All** button, and click-to-activate app switching.
 
-### 2. 🖥️ macOS-Style Full-Width Top Menu Bar
-- **Smart Desktop Work-Area Reservation (`30px`):** Reserves `30px` at the top of your primary display via `SHAppBarMessage` & `SPI_SETWORKAREA` so normal and maximized windows sit cleanly below the top bar without overlapping window title bars.
-- **True Fullscreen Auto-Hide:** Automatically hides both the Top Bar and the Dock when you enter borderless fullscreen applications (games, YouTube fullscreen video, browser `F11`, media players) while keeping the Dock accessible in maximized creative apps (Affinity, Photoshop, etc.).
-- **Left Bar Controls:**
-  - **Windows Start Button** (smart open/close toggle)
-  - **`nixandock` Brand Indicator**
-  - **Icon-Only Quick System Shortcuts:** File Explorer, Windows Settings, Task Manager, and Windows Terminal
-  - **Live CPU & RAM Usage Telemetry:** Real-time `CPU % · RAM %` indicator (click to open Task Manager)
+### 2. 🖥️ macOS-Style Multi-Monitor Top Menu Bar
+- **Independent Top Bar on Every Display:** Shows a crisp, flat dark macOS-style menu bar on every connected monitor. The active monitor stays full brightness while inactive monitors gently dim (`Opacity = 0.65`), and the **Dynamic Island** routes exclusively to the active host display to prevent duplicate notification toasts.
+- **Per-Monitor Work-Area Reservation & Enforcement:** Reserves the exact DPI-scaled bar height (`30 DIP`) on each display via `SHAppBarMessage` (`ABM_SETPOS`) and enforces top-edge clearance on both maximized and dragged windows.
+- **Independent Per-Monitor Fullscreen Auto-Hide:** Entering borderless fullscreen (games, YouTube fullscreen video, browser `F11`) hides only that monitor's Top Bar (and the Dock if currently on that display) while keeping other monitors usable.
+- **Customizable Left Bar (`NixanDeck Settings`):** Right-click the Top Bar (or click the gear icon inside the Dynamic Island header) to toggle individual shortcuts and monitors with a live preview bar:
+  - **Quick System Shortcuts:** File Explorer, Windows Settings, Task Manager, and Windows Terminal
+  - **Live System Telemetry:** `CPU % · RAM % · GPU %` (GPU 3D utilization via native Windows PDH — NVIDIA, AMD, and Intel, zero external processes) with optional semantic color dots (click to open Task Manager)
 - **Right Bar Controls:**
   - **Windows-Style System Tray Dropdown:** Compact chevron button that opens a frosted-glass grid flyout of background tray icons with full left-click and right-click context menu support.
   - **Real-Time Wi-Fi & Ethernet Status:** Automatically switches between a **3-bar Wi-Fi signal strength indicator** (powered by native `wlanapi.dll` real-time signal quality), an **Ethernet LAN icon**, or an **Offline warning icon**. Left-click toggles the Windows Network flyout (`ms-availablenetworks:`); right-click opens Network & Adapter settings.
@@ -71,7 +70,7 @@ Located at the center of the top bar, the **Dynamic Island** morphs smoothly usi
 - **Automatic Taskbar Pinned Apps Import:** Automatically imports your existing Windows Taskbar pinned shortcuts and Store/UWP apps on first launch.
 - **Multi-Window Instance Support:** Displays every open window visible in `Alt+Tab` (e.g., multiple Windows Terminal or File Explorer instances) so no window is ever hidden.
 - **Direct Win32 Window Toggle:** Clicking an active/maximized app cleanly minimizes it (`SW_MINIMIZE`), and clicking it again restores it without losing its maximized state.
-- **Smart Auto-Hide:** Automatically slides out of the way when a window overlaps the dock area and reveals itself when hovering near the bottom edge of the screen.
+- **Smart Auto-Hide & Cursor-Edge Display Switching:** Automatically slides out of the way when a window overlaps the dock area, reveals when hovering near the bottom edge, and moves between monitors macOS-style when you hold the cursor at another display's bottom edge for `250ms` (configurable in **NixanDeck Settings → Displays**).
 
 ### 4. 🛡️ Built-In Safety & Watchdog Protection
 - **Emergency Taskbar Hotkey (`Ctrl + Alt + Shift + R`):** Instantly toggles the native Windows 11 taskbar on or off at any time.
@@ -140,6 +139,21 @@ powershell -ExecutionPolicy Bypass -File .\Scripts\Build-ShareableRelease.ps1
 | **Adjust Screen Brightness** | Click Brightness icon (slider) or scroll wheel on Brightness icon |
 | **Open Wi-Fi / Network Settings** | Left-click Wi-Fi icon (flyout) or right-click for Network menu |
 | **Pin / Unpin Apps on Dock** | Right-click any app icon on the Dock → *Pin to Dock* / *Unpin from Dock* |
+
+---
+
+## 🔐 Privacy & Permissions
+
+On **Windows 11 24H2 or newer**, Windows may prompt you to allow **"Precise Location"** access when NixanDeck starts.
+
+- **Why this happens:** NixanDeck queries Wi-Fi signal strength (`0–100%`) and the connected network name (SSID) using native Windows WLAN APIs (`wlanapi.dll` `WlanQueryInterface` and `WlanConnectionProfileDetails.GetConnectedSsid()`) to render accurate 3-bar signal icons and tooltips. Microsoft classifies Wi-Fi network identifiers as location-sensitive in Windows 11 24H2+.
+- **Your privacy is respected:** NixanDeck declares **no** `location` capability in `Package.appxmanifest`, never accesses GPS hardware, and never collects, stores, or transmits any location or telemetry data externally.
+
+---
+
+## 🤝 Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for setup instructions, architecture guidelines, and PR conventions.
 
 ---
 

@@ -17,7 +17,7 @@ namespace WinMacShell.Core.Services;
 
 public sealed class NotificationService : IDisposable
 {
-    private const int MaxHistoryCount = 15;
+    private const int MaxHistoryCount = 50;
     private static readonly HttpClient AvatarHttpClient = new() { Timeout = TimeSpan.FromMilliseconds(1500) };
 
     private UserNotificationListener? _listener;
@@ -653,7 +653,7 @@ public sealed class NotificationService : IDisposable
             const string query =
                 "SELECT n.[Order], n.Id, h.PrimaryId, n.Payload, n.ArrivalTime " +
                 "FROM Notification n LEFT JOIN NotificationHandler h ON n.HandlerId = h.RecordId " +
-                "WHERE n.Type = 'toast' ORDER BY n.[Order] DESC LIMIT 15;\0";
+                "WHERE n.Type = 'toast' ORDER BY n.[Order] DESC LIMIT 50;\0";
 
             byte[] sqlBytes = Encoding.UTF8.GetBytes(query);
             if (NativeMethods.sqlite3_prepare_v2(db, sqlBytes, -1, out stmt, IntPtr.Zero) != 0 || stmt == IntPtr.Zero)

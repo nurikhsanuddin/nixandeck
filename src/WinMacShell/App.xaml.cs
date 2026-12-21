@@ -65,6 +65,7 @@ public partial class App : Application
         _ = _notificationService.InitializeAsync();
 
         _notchWindow = new NotchWindow(
+            _configManager,
             _mediaService,
             _systemStatusService,
             _shellService,
